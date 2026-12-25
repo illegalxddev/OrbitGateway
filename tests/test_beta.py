@@ -384,7 +384,8 @@ class Integration(unittest.TestCase):
         for tx in ("TEST00001","TEST00002"):
             db.record(self.user,tx,db.now(),replace(a,tx=tx))
         url="/api/v1/payments/"+ref
-        self.assertEqual(self.client.get(url).json()["review"]["state"],"AMBIGUOUS")
+        self.assertEqual(self.client.get(url).json()["review"],
+                         {"state":"AMBIGUOUS", "reason":"MULTIPLE_CREDITS"})
         r=self.client.post(url+"/confirm-receipt",json={"bank_checked":True,"transaction_id":"TEST00001","provider":"FamApp"})
         self.assertEqual(r.status_code,409)
 
@@ -392,7 +393,10 @@ class Integration(unittest.TestCase):
         self.order()
         self.order()
         db.record(self.user,"m",db.now(),alerts.read_alert(mail()))
-        self.assertTrue(all(o["review"]=={"state":"AMBIGUOUS"} for o in self.client.get("/api/v1/payments").json()))
+        items = self.client.get("/api/v1/payments").json()
+        self.assertEqual(len(items), 2)
+        for item in items:
+            self.assertEqual(item["review"], {"state":"AMBIGUOUS", "reason":"MULTIPLE_OPEN_ORDERS"})
 
     def test_startup_recovery(self):
         self.order()
@@ -412,3 +416,42 @@ class Integration(unittest.TestCase):
         self.assertEqual(g.status("u1")["events"][0]["source"],"recovery")
         self.assertEqual(self.client.get("/api/v1/payments").json()[0]["review"]["state"],"CREDIT_DETECTED")
         self.assertEqual(self.read(),"PENDING")
+
+    def test_repeat_amount_after_manual_payment(self):
+        first = replace(alerts.read_alert(mail()), paise=100, tx="TEST00000001")
+        second = replace(first, tx="TEST00000002")
+        start = db.now() + 1000
+        path = "/api/v1/payments/"
+        body = {"provider":"FamApp", "bank_checked":True, "transaction_id":first.tx}
+        with patch("db.now", return_value=start):
+            old = self.order("1")
+            self.assertEqual(db.record(self.user, "m1", start, first), "MANUAL_REVIEW")
+            paid = self.client.post(path+old+"/confirm-receipt", json=body).json()
+            self.assertEqual(paid["match_method"], "MERCHANT_CONFIRMED")
+        with patch("db.now", return_value=start + 14*60*1000):
+            new = self.order("1")
+            self.assertEqual(db.record(self.user, "m2", db.now(), second), "MANUAL_REVIEW")
+            item = self.client.get(path+new).json()
+            self.assertEqual(item["status"], "PENDING")
+            self.assertEqual(item["review"]["state"], "CREDIT_DETECTED")
+            self.assertEqual(item["review"]["tx"], second.tx)
+            url = path+new+"/confirm-receipt"
+            self.assertEqual(self.client.post(url, json=body).status_code, 409)
+            result = self.client.post(url, json=dict(body, transaction_id=second.tx)).json()
+            self.assertEqual((result["status"],result["tx"]), ("PAID",second.tx))
+            self.assertEqual(self.client.get(path+old).json(), paid)
+            self.assertEqual(db.one("SELECT COUNT(*) AS n FROM confirmations")["n"], 2)
+
+    def test_closed_orders_do_not_block_an_open_order(self):
+        old = self.order()
+        a = alerts.read_alert(mail())
+        self.assertEqual(db.record(self.user, "paid", db.now(), replace(a, note=old)), "MATCHED")
+        cancelled = self.order()
+        current = self.order()
+        db.record(self.user, "new", db.now(), replace(a, tx="TEST00000010"))
+        path = "/api/v1/payments/"
+        self.assertEqual(self.client.get(path+current).json()["review"]["state"], "AMBIGUOUS")
+        self.assertEqual(self.client.post(path+cancelled+"/cancel").status_code, 200)
+        item = self.client.get(path+current).json()
+        self.assertEqual(item["review"]["state"], "CREDIT_DETECTED")
+        self.assertEqual(item["status"], "PENDING")

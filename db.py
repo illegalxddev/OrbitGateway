@@ -144,7 +144,8 @@ def record(user, msg_id, received, alert):
 
 def suggestion(c, row):
     """A possible credit for review only. Amount and time never prove ownership."""
-    if row["status"] != "PENDING" or row["expires"] <= now():
+    stamp = now()
+    if row["status"] != "PENDING" or row["expires"] <= stamp:
         return None
     candidates = c.execute("""
         SELECT provider,tx,payer,received FROM credits
@@ -156,16 +157,20 @@ def suggestion(c, row):
     if not candidates:
         return None
     if len(candidates) != 1:
-        return {"state":"AMBIGUOUS"}
+        return {"state":"AMBIGUOUS", "reason":"MULTIPLE_CREDITS"}
     credit = candidates[0]
-    # Count even cancelled/paid orders that were valid when the email arrived.
-    # A previously saved QR can still be used outside this application.
+    # A closed order cannot claim a receipt. Saved QRs can still be paid,
+    # so even a unique remaining candidate requires a bank check.
     orders = c.execute("""
-        SELECT id FROM orders WHERE uid=? AND paise=? AND created<=? AND expires>?
+        SELECT id FROM orders WHERE uid=? AND status='PENDING' AND paise=?
+        AND created<=? AND expires>? AND expires>?
         AND provider IN ('Auto',?) LIMIT 2""",
-        (row["uid"],row["paise"],credit["received"],credit["received"],credit["provider"])).fetchall()
-    if len(orders) != 1 or orders[0]["id"] != row["id"]:
-        return {"state":"AMBIGUOUS"}
+        (row["uid"], row["paise"], credit["received"], credit["received"],
+         stamp, credit["provider"])).fetchall()
+    if len(orders) > 1:
+        return {"state":"AMBIGUOUS", "reason":"MULTIPLE_OPEN_ORDERS"}
+    if not orders or orders[0]["id"] != row["id"]:
+        return None
     return {"state":"CREDIT_DETECTED", **dict(credit)}
 
 

@@ -41,7 +41,7 @@ async def lifespan(app):
                     await task
 
 
-app = FastAPI(title="OrbitGateway", version="0.0.3-beta", lifespan=lifespan, redoc_url=None,
+app = FastAPI(title="OrbitGateway", version="0.0.4-beta", lifespan=lifespan, redoc_url=None,
               description="Private beta · Login on the website or authorize with a dashboard bearer key.")
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 auth = HTTPBearer(auto_error=False)
@@ -98,7 +98,7 @@ def site():
 
 @app.get("/health")
 def health():
-    return {"version":"0.0.3-beta", "ok":bool(db.one("SELECT 1")),
+    return {"version":"0.0.4-beta", "ok":bool(db.one("SELECT 1")),
             "oauth_configured":g.READY, "poll_seconds":g.INTERVAL}
 
 

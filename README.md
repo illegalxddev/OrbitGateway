@@ -1,10 +1,16 @@
-# OrbitGateway · v0.0.3 Beta
+# OrbitGateway · v0.0.4 Beta
 
 **Start here** · [Step-by-step Ubuntu setup in Hinglish](SETUP.md) covers Google OAuth, DNS, HTTPS, existing installs and the first live read test.
 
 Self-hosted UPI credit email monitor and payment matching API. Built for a small, private pilot on one CPU and 1 GB RAM. Python 3.10+, FastAPI, SQLite WAL, one Uvicorn process. Three pages cover Google setup, merchant-side QR tests, live inbox diagnostics and transactions.
 
 **Test software.** A match means a supported email satisfied the configured rules. It cannot establish bank settlement, UPI ID ownership or a credit to a particular UPI handle. Do not automate fulfilment or release funds from this signal. Confirm important transactions in the bank app. No Google verification, provider endorsement or live bank testing is claimed.
+
+## v0.0.4 · Repeated payments of the same amount
+
+Paid, cancelled and expired orders no longer block a suggestion for an open order. Refresh the dashboard to recheck stored credits. No new transfer or database reset is needed. A saved QR can still send money, so verify that a suggested receipt actually belongs to the selected order. Never cancel a valid order to force a suggestion.
+
+If several open orders could claim the same credit, the API reports review.reason MULTIPLE_OPEN_ORDERS. If several unused credits fit, it reports MULTIPLE_CREDITS. Both keep the order pending and block confirmation.
 
 ## v0.0.3 · FamApp receipt recovery
 
@@ -14,7 +20,7 @@ A QR includes the order reference in both tn and tr. Some inbox alerts omit thes
 
 After checking the actual bank record and payer, the signed-in owner can choose **Confirm bank receipt**. POST /api/v1/payments/{ref}/confirm-receipt requires a same-origin session, provider, transaction_id and bank_checked=true. The server checks uniqueness again in one SQLite transaction. The audit entry, credit and order record the decision. For automatic integrations require status PAID **and** match_method REFERENCE. A manual decision returns PAID with match_method MERCHANT_CONFIRMED and confirmed_at. The verify endpoint returns verified=false for manual decisions.
 
-## Upgrade from v0.0.1 or v0.0.2
+## Upgrade from v0.0.1, v0.0.2 or v0.0.3
 
 In the existing VPS checkout, run the commands in sequence. If you installed from a ZIP, extract the latest archive into a fresh directory and run the last two commands there.
 
@@ -25,7 +31,7 @@ sudo bash update.sh
 curl -fsS https://api.orbitpaygateway.xyz/health
 ~~~
 
-Look for version **0.0.3-beta**. Hard-refresh [Dashboard](https://orbitpaygateway.xyz/dashboard). The updater uses the existing virtualenv, installs libqrencode4 if missing, runs offline tests and creates a private backup of the installed source, environment and SQLite database under /var/backups/orbitgateway. It restarts the backend and rolls back the application code on a failed local health check. It leaves credentials, sessions, orders, DNS and Caddy configuration in place. Keep backups private. This release adds an index and a confirmations table without replacing existing tables.
+Look for version **0.0.4-beta**. Hard-refresh [Dashboard](https://orbitpaygateway.xyz/dashboard). The updater uses the existing virtualenv, installs libqrencode4 if missing, runs offline tests and creates a private backup of the installed source, environment and SQLite database under /var/backups/orbitgateway. It restarts the backend and rolls back the application code on a failed local health check. It leaves credentials, sessions, orders, DNS and Caddy configuration in place. Keep backups private. Upgrading from v0.0.3 needs no schema changes.
 
 - **Settings** · Connect Gmail, test read access and save your UPI ID. Revoke any exposed API key immediately. The dashboard uses a browser session and never asks for a key to make a QR.
 - **Payment QR** · Enter an INR amount and generate a payment request. The image is created locally. Creating the QR does not transfer money. Approving the QR in a payment app makes a **real transfer**. Check the payee before approval. Select a recent order, copy its reference, download a pending PNG, check its transaction ID/RRN or cancel. Cancellation and expiry stop matching and serving the image. They cannot invalidate a screenshot or block a UPI transfer.

@@ -238,6 +238,11 @@ function monitor(){
     }
   }
 }
+function orderLabel(o){
+  if(o.match_method==='MERCHANT_CONFIRMED')return 'PAID · MANUAL';
+  if(o.review?.state==='CREDIT_DETECTED')return 'CREDIT DETECTED';
+  return o.review?'REVIEW':o.status;
+}
 function renderOrder(o){
   if(!o)return;
   const reset=selected?.id!==o.id;
@@ -261,11 +266,13 @@ function renderOrder(o){
   $('reviewTitle').textContent=unique?'Credit detected · Check before confirming':'Multiple possible matches';
   $('reviewDetails').textContent=!review?'':unique?
     [review.provider,review.payer||'Payer unavailable',review.tx,dateTime(review.received)].join(' · '):
+    review.reason==='MULTIPLE_CREDITS'?'Several unassigned credits fit this order. Check their transaction IDs in Inbox activity.':
+    review.reason==='MULTIPLE_OPEN_ORDERS'?'One credit fits several open orders. Check the payer and order history.':
     'More than one order or credit fits. No receipt was assigned.';
   $('reviewInfo').textContent=unique?
     'The email has no usable order note. Check the sender, amount, transaction ID and receiving account in your bank app. Do not pay again.':
-    'Open Inbox activity to check the available alerts.';
-  $('state').textContent=manual?'PAID · MANUAL':unique?'CREDIT DETECTED':review?'REVIEW':o.status;
+    'No receipt has been assigned. Do not pay again.';
+  $('state').textContent=orderLabel(o);
   $('state').className='badge '+(o.status==='PAID'?'bright':o.status==='PENDING'?'amber':'');
   $('qr').hidden=$('download').hidden=o.status!=='PENDING'||!!review;
   $('pending').hidden=o.status!=='PENDING';
@@ -291,7 +298,7 @@ function renderOrders(list){
     const btn=add(box,'button','');
     btn.className=o.id===selected?.id?'active':'';
     add(btn,'span','₹'+o.amount);
-    add(btn,'span',o.review?'REVIEW':o.match_method==='MERCHANT_CONFIRMED'?'PAID · MANUAL':o.status).className='badge';
+    add(btn,'span',orderLabel(o)).className='badge';
     add(btn,'code',o.id);
     btn.onclick=()=>{revision++;renderOrder(o);renderOrders(list);reveal()};
   }
