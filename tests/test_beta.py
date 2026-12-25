@@ -335,3 +335,80 @@ class Integration(unittest.TestCase):
         res=self.client.post("/api/v1/payments/"+self.ref+"/verify",json={"transaction_id":a.tx}).json()
         self.assertEqual(res["evidence"],"DIFFERENT_ORDER")
         self.assertEqual(self.read(),"PENDING")
+
+    def test_dual_dkim(self):
+        m=mail()
+        h=m["payload"]["headers"][1]
+        both=h["value"].replace("; spf=", "; dkim=pass header.i=@amazonses.com header.s=mail; spf=")
+        h["value"]=both
+        self.assertEqual(alerts.read_alert(m).paise,24000)
+        for change in (both.replace("pass header.i=@famapp.in","fail header.i=@famapp.in"),
+                       both.replace("header.i=@famapp.in","header.i=@famapp.in.example.org"),
+                       both.replace("header.i=@famapp.in","(header.i=@famapp.in)"),
+                       both.replace("spf=pass","spf=fail"),both.replace("dmarc=pass","dmarc=fail")):
+            h["value"]=change
+            self.assertIsNone(alerts.read_alert(m))
+
+    def test_alternate_receipt_and_debit(self):
+        m=mail("You have successfully received ₹1.0 from Example at 01:10 PM IST, 1 May 2025 with transaction id TEST00000001.")
+        a=alerts.read_alert(m)
+        self.assertEqual((a.paise,a.tx,a.payer,a.note),(100,"TEST00000001","Example",None))
+        self.assertIsNone(alerts.read_alert(mail("You have successfully paid ₹1.0 to Example with transaction id TEST00000002.")))
+
+    def test_unique_suggestion_and_consent(self):
+        ref=self.order()
+        a=alerts.read_alert(mail())
+        db.record(self.user,"m1",db.now(),a)
+        item=self.client.get("/api/v1/payments").json()[0]
+        self.assertEqual(item["status"],"PENDING")
+        self.assertEqual(item["review"]["state"],"CREDIT_DETECTED")
+        path="/api/v1/payments/"+ref
+        url=path+"/confirm-receipt"
+        data={"provider":"FamApp","transaction_id":a.tx,"bank_checked":True}
+        self.assertEqual(self.client.post(url,json=dict(data,bank_checked=False)).status_code,422)
+        self.assertEqual(self.client.post(url,json=dict(data,transaction_id="NOTTHISTX")).status_code,409)
+        self.assertEqual(self.client.post(url,json=data,headers={"Origin":"https://untrusted.example"}).status_code,403)
+        self.assertEqual(self.read(),"PENDING")
+        confirmed=self.client.post(url,json=data).json()
+        self.assertEqual(confirmed["status"],"PAID")
+        self.assertEqual(confirmed["match_method"],"MERCHANT_CONFIRMED")
+        self.assertEqual(self.client.post(url,json=data).status_code,409)
+        self.assertEqual(db.record(self.user,"m2",db.now(),a),"DUPLICATE")
+        verify=self.client.post(path+"/verify",json={"transaction_id":a.tx}).json()
+        self.assertFalse(verify["verified"])
+        self.assertEqual(verify["evidence"],"MERCHANT_CONFIRMED")
+
+    def test_two_credits_cannot_confirm(self):
+        ref=self.order()
+        a=alerts.read_alert(mail())
+        for tx in ("TEST00001","TEST00002"):
+            db.record(self.user,tx,db.now(),replace(a,tx=tx))
+        url="/api/v1/payments/"+ref
+        self.assertEqual(self.client.get(url).json()["review"]["state"],"AMBIGUOUS")
+        r=self.client.post(url+"/confirm-receipt",json={"bank_checked":True,"transaction_id":"TEST00001","provider":"FamApp"})
+        self.assertEqual(r.status_code,409)
+
+    def test_two_orders_do_not_share_a_credit(self):
+        self.order()
+        self.order()
+        db.record(self.user,"m",db.now(),alerts.read_alert(mail()))
+        self.assertTrue(all(o["review"]=={"state":"AMBIGUOUS"} for o in self.client.get("/api/v1/payments").json()))
+
+    def test_startup_recovery(self):
+        self.order()
+        original=self.reply
+        def reply(req):
+            if req.url.path.endswith("/messages"):
+                return httpx.Response(200,json={"messages":[{"id":"m"}]})
+            if req.url.path.endswith("/messages/m"):
+                m=mail()
+                h=m["payload"]["headers"][1]
+                h["value"]=h["value"].replace("spf=pass","dkim=pass header.i=@mail.example; spf=pass")
+                return httpx.Response(200,json=m)
+            return original(req)
+        http=httpx.AsyncClient(transport=httpx.MockTransport(reply),trust_env=False)
+        self.addCleanup(lambda:asyncio.run(http.aclose()))
+        asyncio.run(g.initial_check(http,"u1"))
+        self.assertEqual(g.status("u1")["events"][0]["source"],"recovery")
+        self.assertEqual(self.client.get("/api/v1/payments").json()[0]["review"]["state"],"CREDIT_DETECTED")
+        self.assertEqual(self.read(),"PENDING")

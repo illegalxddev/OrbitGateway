@@ -112,6 +112,9 @@ async def inspect_message(http, token, user, mid, source="worker"):
             return finish("REMOVED")
         raise
     try:
+        if alerts.trusted(msg, provider) and provider == "FamApp" and any(
+                "you have successfully paid" in b.lower() for b in alerts.bodies(msg["payload"])):
+            return finish("OUTGOING")
         alert = alerts.read_alert(msg)
         if alert and alert.provider == provider:
             return finish(db.record(user, mid, int(msg["internalDate"]), alert))
@@ -191,6 +194,21 @@ async def poll(http, uid):
         s.update(error=reason, retry_at=db.now()+delay*1000)
 
 
+async def initial_check(http, uid):
+    """Catch alerts skipped by an older parser without resetting the incremental cursor."""
+    async with lock(uid):
+        user = db.one("SELECT * FROM users WHERE uid=? AND token IS NOT NULL",uid)
+        if not user or not allowed(user["email"]):
+            return
+        if not db.one("SELECT 1 FROM orders WHERE uid=? AND status='PENDING' AND expires>? LIMIT 1",
+                      uid,db.now()):
+            return
+        try:
+            await asyncio.wait_for(rescan(http,user,source="recovery"),timeout=24)
+        except (httpx.HTTPError, InvalidToken, KeyError, ValueError, asyncio.TimeoutError):
+            event(uid, "SCAN_ERROR",source="recovery")
+
+
 async def worker(http):
     tasks = {}
     try:
@@ -201,7 +219,10 @@ async def worker(http):
                 for user in users:
                     uid = user["uid"]
                     if allowed(user["email"]) and (uid not in tasks or tasks[uid].done()):
-                        tasks[uid] = asyncio.create_task(poll(http, uid))
+                        if uid not in tasks:
+                            tasks[uid] = asyncio.create_task(initial_check(http, uid))
+                        else:
+                            tasks[uid] = asyncio.create_task(poll(http, uid))
             except Exception:
                 await asyncio.sleep(5)
             await asyncio.sleep(INTERVAL)
@@ -210,7 +231,7 @@ async def worker(http):
             task.cancel()
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
-async def rescan(http, user):
+async def rescan(http, user, source="manual"):
     """Recheck up to ten provider messages without advancing the history cursor.
 
     Caller holds the same mailbox lock as poll(). No older history is imported.
@@ -222,8 +243,8 @@ async def rescan(http, user):
         "maxResults": 10, "fields":"messages(id),nextPageToken"})
     results = {}
     for mid in dict.fromkeys(m["id"] for m in page.get("messages", [])):
-        code = await inspect_message(http, token, user, mid, "manual") or "OTHER_SENDER"
+        code = await inspect_message(http, token, user, mid, source) or "OTHER_SENDER"
         results[code] = results.get(code, 0)+1
     if not results:
-        event(user["uid"], "SCAN_EMPTY", source="manual")
+        event(user["uid"], "SCAN_EMPTY", source=source)
     return {"checked":sum(results.values()), "results":results, "more":bool(page.get("nextPageToken"))}

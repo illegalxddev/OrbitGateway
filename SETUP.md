@@ -1,10 +1,16 @@
-# OrbitGateway v0.0.2 Beta · Ubuntu VPS setup
+# OrbitGateway v0.0.3 Beta · Ubuntu VPS setup
 
 Ye guide Ubuntu 22.04 / 24.04, systemd aur public IPv4 wale VPS ke liye hai. Domain **orbitpaygateway.xyz** hai. Project, GitHub repo aur Linux service ka naam OrbitGateway hi hai.
 
 Website par Google login, Gmail test, UPI settings aur transaction monitor hain. Merchant dashboard aur API dono se payment QR generate kar sakte ho.
 
-## v0.0.1 already installed hai?
+## v0.0.3 mein purana credit kaise check karein
+
+Update ke baad pending order ke liye worker recent alerts dobara check karega. Zarurat ho to Inbox activity → Scan inbox now use karo. Do valid DKIM signatures wala FamApp alert ab process ho sakta hai. Outgoing payment ko credit nahi maana jaata.
+
+Payment QR → Recent orders mein purana order kholo. Note missing hone par ek unique possible match ke liye CREDIT DETECTED dikhega. Dobara pay mat karo. FamApp mein amount, payer, receiving account aur transaction ID check karo. Sirf jab pakka ho ki ye isi order ka credit hai tab Confirm bank receipt dabao. PAID · MANUAL ka matlab merchant ne confirm kiya hai. Agar multiple possible matches hain to confirmation disabled rahegi. Automatic fulfilment ke liye sirf PAID dekhna kaafi nahi hai. README mein match_method ka difference dekho.
+
+## v0.0.1 ya v0.0.2 already installed hai?
 
 Existing VPS par setup.sh dobara chalane ki zaroorat nahi hai. Usi user se login karo jisne git clone kiya tha. Pehle confirm karo ki repo folder sahi hai. Agar purani API key kabhi QR ya chat mein paste ki thi to use Dashboard mein Revoke ya Rotate karo.
 
@@ -19,7 +25,7 @@ Agar pehle ZIP use ki thi, nayi ZIP ek alag folder mein unzip karo. Uske OrbitGa
 
 - Update script pehle staged code ke tests chalati hai. Phir /var/backups/orbitgateway ke andar env, installed source aur SQLite ka private backup banati hai. Backup ko public share mat karna.
 - Backend restart hota hai. Local health check fail hua toh script previous code restore karti hai. Existing DB, Google client, stored API keys aur Caddy settings preserve hote hain.
-- Health response mein version 0.0.2-beta aur ok true dekho. Browser mein Ctrl + Shift + R karo.
+- Health response mein version 0.0.3-beta aur ok true dekho. Browser mein Ctrl + Shift + R karo.
 - Dashboard → Settings → Test Gmail read. UPI ID check karo. Payment QR → amount → Generate QR. API key paste karne ki zaroorat nahi hai. Download PNG aur recent orders yahin hain.
 - QR banana free hai. UPI app mein approve karne par asli paise transfer honge. Test ke liye sirf QR generate karke Cancel order bhi kar sakte ho. Purane saved QR ko cancel ke baad bhi UPI app accept kar sakti hai.
 - Inbox activity → Scan inbox now se pichhle 24 hours ke maximum 10 supported email alerts check honge. Connection se pehle ke credits import nahi honge. Gmail checks badhne ka matlab worker chal raha hai. Result ke liye verification log aur latest credits dekho.
@@ -113,7 +119,7 @@ ZIP ko SFTP se VPS ke home folder mein upload karo. Filename same rakho.
 cd ~
 sudo apt-get update
 sudo apt-get install -y unzip
-unzip OrbitGateway-v0.0.2-beta.zip -d OrbitGateway-upload
+unzip OrbitGateway-v0.0.3-beta.zip -d OrbitGateway-upload
 cd OrbitGateway-upload/OrbitGateway
 ~~~
 

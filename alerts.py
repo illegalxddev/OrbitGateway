@@ -51,12 +51,28 @@ def trusted(msg, provider):
     if parts[0] != "mx.google.com":
         return False
     domain = re.escape(next(k.split("@")[1] for k, v in SENDERS.items() if v == provider))
-    def passes(method, requirement=""):
+    # Independent signatures are common when the provider uses a mail service.
+    # Bind the signing identity to the *same* passing result. Never combine
+    # the provider's failed result with a mail relay's successful signature.
+    def passed(method, requirement=None):
         verdicts = [v for v in parts[1:] if v.startswith(method+"=")]
-        return len(verdicts) == 1 and re.match(method+r"=pass(?:\s|$)", verdicts[0]) and (
-            not requirement or re.search(requirement, verdicts[0]))
-    return bool(passes("spf") and passes("dmarc", rf"\bheader\.from={domain}(?:\s|$)")
-                and passes("dkim", rf"\bheader\.(?:i=[^\s@]*@|d=)(?:[\w-]+\.)*{domain}(?:\s|$)"))
+        if method != "dkim" and len(verdicts) != 1:
+            return False
+        for verdict in verdicts:
+            if not re.match(method+r"=pass(?:\s|$)", verdict):
+                continue
+            if not requirement:
+                return True
+            # Comments are not authenticated identity properties.
+            clean = re.sub(r"\([^()]*\)", " ", verdict)
+            if "(" in clean or ")" in clean:
+                continue
+            if re.search(requirement, clean):
+                return True
+        return False
+
+    return (passed("spf") and passed("dmarc", rf"\sheader\.from={domain}(?:\s|$)")
+            and passed("dkim", rf"\sheader\.(?:i=[^\s@]*@|d=)(?:[a-z0-9-]+\.)*{domain}(?:\s|$)"))
 
 
 class Visible(HTMLParser):
@@ -103,8 +119,8 @@ def parse(provider, text):
         return None
     if provider == "FamApp":
         amounts = re.findall(r"\byou have successfully received\s*"+MONEY, text, re.I)
-        ids = re.findall(r"\bTransaction ID\s*:\s*([A-Z0-9]{8,35})(?![\w-])", text, re.I)
-        payer = re.search(r"\bfrom\s+(.{1,80}?)\s+(?:Transaction ID|Note\s*:|Remarks\s*:)", text, re.I)
+        ids = re.findall(r"\bTransaction ID(?:\s*:\s*|\s+)([A-Z0-9]{8,35})(?![\w-])", text, re.I)
+        payer = re.search(r"\bfrom\s+(.{1,80}?)\s+(?:Transaction ID|at \d{1,2}:\d{2} [AP]M IST|Note\s*:|Remarks\s*:)", text, re.I)
     elif provider == "Kotak811" and re.search(r"received a UPI Credit in your Kotak A/c", text, re.I):
         amounts = re.findall(r"\bAmount\s*:\s*"+MONEY, text, re.I)
         ids = re.findall(r"UPI Reference Number\s*\(RRN\)\s*:\s*(\d{12})(?![\w-])", text, re.I)
@@ -136,6 +152,10 @@ def read_alert(msg):
         return None
     parsed = [parse(provider, b) for b in parts]
     good = [a for a in parsed if a]
-    if not good or len({(a.paise,a.tx,a.note) for a in good}) != 1:
+    if not good or len({(a.paise, a.tx) for a in good}) != 1:
         return None
-    return good[0]
+    notes = {a.note for a in good if a.note}
+    if len(notes) > 1:
+        return None
+    # One representation may omit a labelled reference present in the other.
+    return next((a for a in good if a.note), good[0])

@@ -41,7 +41,7 @@ async def lifespan(app):
                     await task
 
 
-app = FastAPI(title="OrbitGateway", version="0.0.2-beta", lifespan=lifespan, redoc_url=None,
+app = FastAPI(title="OrbitGateway", version="0.0.3-beta", lifespan=lifespan, redoc_url=None,
               description="Private beta · Login on the website or authorize with a dashboard bearer key.")
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 auth = HTTPBearer(auto_error=False)
@@ -98,7 +98,7 @@ def site():
 
 @app.get("/health")
 def health():
-    return {"version":"0.0.2-beta", "ok":bool(db.one("SELECT 1")),
+    return {"version":"0.0.3-beta", "ok":bool(db.one("SELECT 1")),
             "oauth_configured":g.READY, "poll_seconds":g.INTERVAL}
 
 
@@ -322,7 +322,7 @@ def lookup(user, ref, cancel=False):
         row = c.execute("SELECT * FROM orders WHERE uid=? AND id=?", (uid,ref)).fetchone()
         if not row:
             raise HTTPException(404,"Unknown payment")
-        return db.public_order(dict(row))
+        return db.describe(c, row)
 
 
 @app.get("/api/v1/payments")
@@ -332,7 +332,7 @@ def recent_orders(user: User, limit: int = 12):
         # Avoid acquiring a write lock during every dashboard refresh.
         rows = c.execute("""SELECT * FROM orders WHERE uid=? ORDER BY created DESC, rowid DESC
                             LIMIT ?""", (user["uid"], max(1, min(50, limit))))
-        return [db.public_order(dict(row)) for row in rows]
+        return [db.describe(c, row) for row in rows]
 
 
 @app.get("/api/v1/payments/{ref}/qr.png", response_class=Response,
@@ -356,6 +356,25 @@ def cancel(ref: str, user: User):
     return lookup(user,ref,True)
 
 
+class Confirmation(BaseModel):
+    provider: str = Field(pattern=r"^(FamApp|Kotak811)$")
+    transaction_id: str = Field(pattern=r"^[A-Z0-9]{8,35}$")
+    bank_checked: bool = Field(strict=True)
+
+
+@app.post("/api/v1/payments/{ref}/confirm-receipt")
+def confirm_receipt(ref: str, body: Confirmation, user: Owner):
+    """Account owner only. Explicit bank check required for a unique unreferenced credit."""
+    if not body.bank_checked:
+        raise HTTPException(422,"Confirm the actual bank receipt first")
+    try:
+        return db.confirm(user, ref, body.provider, body.transaction_id)
+    except LookupError as exc:
+        raise HTTPException(404,str(exc))
+    except ValueError as exc:
+        raise HTTPException(409,str(exc))
+
+
 class Evidence(BaseModel):
     transaction_id: str = Field(pattern=r"^[a-zA-Z0-9]{8,35}$")
 
@@ -369,7 +388,10 @@ def verify(ref: str, body: Evidence, user: User):
                     WHERE uid=? AND tx=? ORDER BY matched IS NOT NULL DESC LIMIT 1""",
                  user["uid"], tx)
     verified = bool(row and row["matched"] == ref and order["status"] == "PAID")
-    if not row:
+    if verified and order["match_method"] == "MERCHANT_CONFIRMED":
+        verified = False
+        reason = "MERCHANT_CONFIRMED"
+    elif not row:
         reason = "NO_MATCH"
     elif verified:
         reason = "MATCHED"

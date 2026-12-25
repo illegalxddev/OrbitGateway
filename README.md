@@ -1,4 +1,4 @@
-# OrbitGateway · v0.0.2 Beta
+# OrbitGateway · v0.0.3 Beta
 
 **Start here** · [Step-by-step Ubuntu setup in Hinglish](SETUP.md) covers Google OAuth, DNS, HTTPS, existing installs and the first live read test.
 
@@ -6,7 +6,15 @@ Self-hosted UPI credit email monitor and payment matching API. Built for a small
 
 **Test software.** A match means a supported email satisfied the configured rules. It cannot establish bank settlement, UPI ID ownership or a credit to a particular UPI handle. Do not automate fulfilment or release funds from this signal. Confirm important transactions in the bank app. No Google verification, provider endorsement or live bank testing is claimed.
 
-## Upgrade from v0.0.1
+## v0.0.3 · FamApp receipt recovery
+
+Multiple DKIM results in a single Gmail authentication verdict are supported. At least one passing signature must carry the provider identity. A relay signature by itself cannot qualify. SPF, DMARC, exact sender and label checks remain in force. After restart the worker rechecks up to ten recent provider emails for mailboxes with pending orders, limited to the last 24 hours since connection. Manual scans are still available. The worker distinguishes outgoing FamApp payments from incoming credits.
+
+A QR includes the order reference in both tn and tr. Some inbox alerts omit these fields. When one unassigned credit fits one open order by mailbox, provider, exact amount and time, the dashboard shows **Credit detected** and hides the QR to discourage duplicate payments. The API returns status PENDING and review.state CREDIT_DETECTED until the owner checks receipt in their bank. Multiple plausible credits or orders show AMBIGUOUS with no confirmation button. This is a suggestion, never proof of a specific order.
+
+After checking the actual bank record and payer, the signed-in owner can choose **Confirm bank receipt**. POST /api/v1/payments/{ref}/confirm-receipt requires a same-origin session, provider, transaction_id and bank_checked=true. The server checks uniqueness again in one SQLite transaction. The audit entry, credit and order record the decision. For automatic integrations require status PAID **and** match_method REFERENCE. A manual decision returns PAID with match_method MERCHANT_CONFIRMED and confirmed_at. The verify endpoint returns verified=false for manual decisions.
+
+## Upgrade from v0.0.1 or v0.0.2
 
 In the existing VPS checkout, run the commands in sequence. If you installed from a ZIP, extract the latest archive into a fresh directory and run the last two commands there.
 
@@ -17,7 +25,7 @@ sudo bash update.sh
 curl -fsS https://api.orbitpaygateway.xyz/health
 ~~~
 
-Look for version **0.0.2-beta**. Hard-refresh [Dashboard](https://orbitpaygateway.xyz/dashboard). The updater uses the existing virtualenv, installs libqrencode4 if missing, runs offline tests and creates a private backup of the installed source, environment and SQLite database under /var/backups/orbitgateway. It restarts the backend and rolls back the application code on a failed local health check. It leaves credentials, sessions, orders, DNS and Caddy configuration in place. Keep backups private. This release adds an order index and preserves the existing tables.
+Look for version **0.0.3-beta**. Hard-refresh [Dashboard](https://orbitpaygateway.xyz/dashboard). The updater uses the existing virtualenv, installs libqrencode4 if missing, runs offline tests and creates a private backup of the installed source, environment and SQLite database under /var/backups/orbitgateway. It restarts the backend and rolls back the application code on a failed local health check. It leaves credentials, sessions, orders, DNS and Caddy configuration in place. Keep backups private. This release adds an index and a confirmations table without replacing existing tables.
 
 - **Settings** · Connect Gmail, test read access and save your UPI ID. Revoke any exposed API key immediately. The dashboard uses a browser session and never asks for a key to make a QR.
 - **Payment QR** · Enter an INR amount and generate a payment request. The image is created locally. Creating the QR does not transfer money. Approving the QR in a payment app makes a **real transfer**. Check the payee before approval. Select a recent order, copy its reference, download a pending PNG, check its transaction ID/RRN or cancel. Cancellation and expiry stop matching and serving the image. They cannot invalidate a screenshot or block a UPI transfer.
@@ -126,13 +134,13 @@ Amounts are decimal INR strings with up to two decimal places. The returned qr_u
 
 The worker filters for no-reply@famapp.in and no-reply@kotak.com. It requires one Gmail Authentication-Results verdict with SPF, aligned DKIM and DMARC passes, excludes spam, trash, drafts and sent mail, and applies provider-specific credit templates. It uses Gmail's verdict rather than independently validating message signatures. Forwarded or unfamiliar templates can be skipped. Added providers need new tests and sender checks.
 
-A supported credit needs a transaction ID or RRN. A matching labelled payment note after the transaction ID, exact amount, mailbox, provider and active time window are required for PAID. Missing notes, unknown references and late arrivals stay in review. An incorrect amount produces AMOUNT_MISMATCH. The original order stays pending until a valid match, cancellation or expiry. A repeated message ID or provider transaction ID cannot settle another order. The sample email layouts do not show a payment note. Expect MANUAL_REVIEW unless a provider includes one. Never equate a sender name, amount or customer-entered ID with proof of payment.
+A supported credit needs a transaction ID or RRN. A matching labelled payment note after the transaction ID, exact amount, mailbox, provider and active time window are required for automatic PAID. Missing notes, unknown references and late arrivals stay in review. An incorrect amount produces AMOUNT_MISMATCH. The original order stays pending until a valid match, cancellation or expiry. A repeated message ID or provider transaction ID cannot settle another order. The sample email layouts do not show a payment note. Expect MANUAL_REVIEW unless a provider includes one. Never equate a sender name, amount or customer-entered ID with proof of payment.
 
 ### Operations and privacy
 
 - Run a single process. Use sudo systemctl status orbitgateway and sudo journalctl -u orbitgateway -n 50 for diagnostics. Share only sanitized output. Keep the allowlist small. Set reverse-proxy rate limits appropriate to your deployment before expanding access.
 - The server reads metadata on new messages and fetches bodies of supported candidates. No raw email bodies are persisted or sent to an AI provider. Account email, UPI ID, payer name, amount, transaction IDs and matched references are stored in SQLite until removed by the operator. API keys and session IDs are hashed. Refresh tokens use Fernet. Protect storage and limit access to the operator.
-- For a consistent backup stop the service, copy /var/lib/orbitgateway securely, separately safeguard /etc/orbitgateway.env, and restart. Test restores in isolation. For data deletion disconnect first, then remove that account's rows in credits, orders, sessions and users in a single SQLite transaction, and enforce your backup retention policy.
+- For a consistent backup stop the service, copy /var/lib/orbitgateway securely, separately safeguard /etc/orbitgateway.env, and restart. Test restores in isolation. For data deletion disconnect first, then remove that account's rows in confirmations, credits, orders, sessions and users in a single SQLite transaction, and enforce your backup retention policy.
 - If OAuth fails, compare the callback exactly, check the allowlist and Google test users, confirm Gmail API access, then reconnect. Check the worker event for template or authentication rejections. Never lower sender checks to make a sample pass.
 
 ## Source

@@ -19,7 +19,7 @@
 <section id="home" hidden>
 <div class="hero">
 <div class="copy">
-<div class="tag"><i></i> V0.0.2 &nbsp; / &nbsp; PRIVATE BETA</div>
+<div class="tag"><i></i> V0.0.3 &nbsp; / &nbsp; PRIVATE BETA</div>
 <h1>Your payment<br>inbox, <em>in sync.</em></h1>
 <p>Connect Gmail to track incoming UPI credits and check payment references from FamApp and Kotak811.</p>
 <div class="buttons">
@@ -98,6 +98,12 @@
 <small id="expires"></small>
 <div class="refline"><code id="reference"></code><button id="copyRef">Copy</button></div>
 <div class="buttons" id="pending"><a class="button" id="download">Download PNG</a><button id="cancel">Cancel order</button></div>
+<div id="reviewCard" hidden aria-live="polite">
+<h4 id="reviewTitle">Credit detected</h4>
+<p id="reviewDetails"></p>
+<small id="reviewInfo"></small>
+<button type="button" id="bankConfirm" hidden>Confirm bank receipt</button>
+</div>
 <p id="explain"></p>
 <form id="evidence"><label>Transaction ID or RRN<input id="tx" placeholder="From the credit alert" maxlength="35" pattern="[A-Za-z0-9]{8,35}" required></label>
 <button id="compare">Verify transaction</button></form>
@@ -163,7 +169,7 @@
 <div class="intro"><div class="eyebrow">WORKSPACE / 02</div><h2>Transactions</h2>
 <p>Latest incoming credit emails. Check your bank before fulfilling an order.</p></div>
 <article class="ledger"><div class="row"><h3>Credit monitor</h3><button id="refresh">↻ &nbsp;Refresh</button></div>
-<div class="filters"><input id="search" placeholder="Search ID, note or sender" aria-label="Search credits"><select id="filter" aria-label="Result"><option value="">All results</option><option value="MATCHED">Matched</option><option value="MANUAL_REVIEW">Review</option><option value="AMOUNT_MISMATCH">Amount mismatch</option></select></div>
+<div class="filters"><input id="search" placeholder="Search ID, note or sender" aria-label="Search credits"><select id="filter" aria-label="Result"><option value="">All results</option><option value="MATCHED">Matched</option><option value="MERCHANT_CONFIRMED">Merchant confirmed</option><option value="MANUAL_REVIEW">Review</option><option value="AMOUNT_MISMATCH">Amount mismatch</option></select></div>
 <div id="list"></div><div id="empty"><h3>No credits yet</h3><p id="hint">Connect your inbox from the dashboard.</p><a href="/dashboard" class="purple">Go to dashboard →</a></div>
 </article></section>
 <aside aria-label="Integration status">
@@ -174,6 +180,6 @@
 </aside>
 <div id="diagnostic" hidden></div>
 </main>
-<footer class="wrap"><span>OrbitGateway &nbsp; / &nbsp; v0.0.2 Beta</span><a href="https://github.com/illegalxddev/OrbitGateway" target="_blank" rel="noopener">Source on GitHub ↗</a>
+<footer class="wrap"><span>OrbitGateway &nbsp; / &nbsp; v0.0.3 Beta</span><a href="https://github.com/illegalxddev/OrbitGateway" target="_blank" rel="noopener">Source on GitHub ↗</a>
 <form method="post" action="/auth/logout" id="logout" hidden><button>Sign out</button></form></footer>
 </body></html>

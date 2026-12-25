@@ -9,8 +9,8 @@ for(const pathname of ['/','/dashboard','/transactions'])for(const connected of 
   const els=ids.settings.elements=[mk(),mk(),mk()];els.upi=els[0];els.provider=els[1];
   const tabs=['payments','inbox','play','prefs'].map(panel=>({...mk(),dataset:{panel}}));
   const document={getElementById(id){assert(ids[id],id);return ids[id]},querySelectorAll(){return tabs},querySelector:()=>mk(),createElement:mk,createElementNS:mk};
-  let created=false, cancelled=false;
-  const data=()=>({status:cancelled?'CANCELLED':'PENDING',id:'ORBITPAY-a12345678901',amount:'1.25',upi:'merchant@upi',qr_url:'/demo.png'});
+  let created=false, cancelled=false, detected=false, manual=false;
+  const data=()=>({status:manual?'PAID':cancelled?'CANCELLED':'PENDING',review:detected?{state:'CREDIT_DETECTED',tx:'TXABC12345',provider:'FamApp',received:Date.now()}:null,match_method:manual?'MERCHANT_CONFIRMED':null,id:'ORBITPAY-a12345678901',amount:'1.25',upi:'merchant@upi',qr_url:'/demo.png'});
   const fetch=async (path,options={})=>{
     const status=path.includes('gmail/status')&&!connected?401:200;
     let payload;
@@ -21,6 +21,9 @@ for(const pathname of ['/','/dashboard','/transactions'])for(const connected of 
       assert(options.headers['Idempotency-Key']);assert.equal(JSON.parse(options.body).amount,'1.25');
       created=true;payload=data();
     }else if(path.endsWith('payments'))payload=created?[data()]:[];
+    else if(path.endsWith('confirm-receipt')){
+      assert.equal(JSON.parse(options.body).bank_checked,true);manual=true;detected=false;payload=data();
+    }
     else if(path.endsWith('cancel')){cancelled=true;payload=data()}
     else if(path.endsWith('/verify'))payload={order:data(),evidence:'MANUAL_REVIEW'};
     else if(path.endsWith('/scan'))payload={checked:1,results:{MATCHED:1}};
@@ -43,6 +46,9 @@ for(const pathname of ['/','/dashboard','/transactions'])for(const connected of 
       ids.tx.value='TXABC12345';await ids.evidence.onsubmit({preventDefault(){}});
       assert.match(ids.verdict.textContent,/MANUAL REVIEW/);
       await ids.cancel.click();assert.equal(ids.state.textContent,'CANCELLED');assert(ids.qr.hidden);
+      cancelled=false;detected=true;tabs[0].onclick();await tick();
+      assert.equal(ids.state.textContent,'CREDIT DETECTED');assert(ids.qr.hidden);assert(!ids.bankConfirm.hidden);
+      await ids.bankConfirm.click();assert.equal(ids.state.textContent,'PAID · MANUAL');assert(ids.bankConfirm.hidden);
       tabs[1].onclick();await tick();await ids.scan.click();
       assert.match(ids.scanResult.textContent,/1 matched/);assert.equal(ids.credits.children.length,1);
       tabs[2].onclick();await tick();ids.route.value='/health';await ids.run.click();

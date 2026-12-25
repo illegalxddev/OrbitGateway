@@ -22,11 +22,11 @@ install -m 644 main.py gmail.py db.py alerts.py payment_qr.py requirements.txt .
 install -m 644 web/{app.js,index.html,orbit.svg,style.css} "$stage/web/"
 install -m 644 tests/{test_beta.py,test_setup.py} "$stage/tests/"
 install -m 644 deploy/{Caddyfile,configure.py} "$stage/deploy/"
-# v0.0.2 uses the same Python dependency set as v0.0.1.
+# v0.0.3 uses the same Python dependency set as v0.0.1.
 (cd "$stage" && runuser -u orbitgateway -- "$py" -B -m unittest discover -s tests)
 umask 077
 install -d -m 700 /var/backups/orbitgateway
-backup=$(mktemp -d /var/backups/orbitgateway/pre-0.0.2-XXXXXXXX)
+backup=$(mktemp -d /var/backups/orbitgateway/pre-0.0.3-XXXXXXXX)
 echo "Private backup: $backup"
 install -m 600 "$envfile" "$backup/orbitgateway.env"
 files=(main.py gmail.py db.py alerts.py requirements.txt web tests)
@@ -64,7 +64,7 @@ systemctl start orbitgateway
 healthy=0
 for _ in {1..20}; do
     if curl -fs --max-time 3 http://127.0.0.1:19000/health |
-       "$py" -c 'import sys,json; s=json.load(sys.stdin); sys.exit(not (s["ok"] and s["version"]=="0.0.2-beta"))' 2>/dev/null; then
+       "$py" -c 'import sys,json; s=json.load(sys.stdin); sys.exit(not (s["ok"] and s["version"]=="0.0.3-beta"))' 2>/dev/null; then
         healthy=1
         break
     fi
@@ -72,5 +72,5 @@ for _ in {1..20}; do
 done
 if [[ $healthy != 1 ]]; then rollback; fi
 trap - ERR INT TERM
-echo "OrbitGateway v0.0.2-beta is active. Existing database, keys and Caddy settings retained."
+echo "OrbitGateway v0.0.3-beta is active. Existing database, keys and Caddy settings retained."
 echo "Dashboard: https://orbitpaygateway.xyz/dashboard"

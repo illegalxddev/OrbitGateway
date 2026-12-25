@@ -133,3 +133,8 @@ footer.wrap{font-size:12px}.row{flex-wrap:wrap}
 #orders{max-height:176px}#response{font-size:12px}
 .refline{padding:9px}.refline code{font-size:12px}
 }
+#reviewCard{margin:16px 0;padding:18px;border:1px solid #795935;border-radius:12px;background:#231c1a}
+#reviewCard h4{margin:0;color:#ffd19b;font-size:16px}
+#reviewDetails{color:var(--ink);font-size:14px}
+#reviewInfo{color:#d5c5b1}
+#bankConfirm{margin-top:16px;border-color:#795935;color:#ffe7cb;background:#382a21}

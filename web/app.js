@@ -103,7 +103,7 @@ function render(){
     cell(r.tx,r.note||'No payment note');
     cell(r.payer||'Unknown sender',new Date(r.received).toLocaleString('en-IN'));
     const b=document.createElement('span');b.className='badge';
-    b.textContent={MATCHED:'Matched',MANUAL_REVIEW:'Review',AMOUNT_MISMATCH:'Amount mismatch'}[r.result]||'Review';
+    b.textContent={MATCHED:'Matched',MERCHANT_CONFIRMED:'Merchant confirmed',MANUAL_REVIEW:'Review',AMOUNT_MISMATCH:'Amount mismatch'}[r.result]||'Review';
     item.append(b);$('list').append(item);
   }
 }
@@ -168,6 +168,8 @@ $('search').oninput=$('filter').onchange=render;
 $('refresh').onclick=sync;
 addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 const reasons={
+  OUTGOING:'Outgoing payment. No incoming credit recorded.',
+  MERCHANT_CONFIRMED:'Receipt manually confirmed by the merchant. No automatic reference match.',
   MATCHED:'Exact reference and amount matched a credit email. Confirm settlement in your bank.',
   MANUAL_REVIEW:'Credit found without an eligible matching note. Check the bank before fulfilling.',
   NO_MATCH:'No credit with this transaction ID in your synced alerts yet.',
@@ -251,14 +253,28 @@ function renderOrder(o){
   }
   selected=o;
   $('order').hidden=false;$('blank').hidden=true;
-  $('state').textContent=o.status;
+  const review=o.review;
+  const unique=review?.state==='CREDIT_DETECTED';
+  const manual=o.match_method==='MERCHANT_CONFIRMED';
+  $('reviewCard').hidden=!review;
+  $('bankConfirm').hidden=!unique;
+  $('reviewTitle').textContent=unique?'Credit detected · Check before confirming':'Multiple possible matches';
+  $('reviewDetails').textContent=!review?'':unique?
+    [review.provider,review.payer||'Payer unavailable',review.tx,dateTime(review.received)].join(' · '):
+    'More than one order or credit fits. No receipt was assigned.';
+  $('reviewInfo').textContent=unique?
+    'The email has no usable order note. Check the sender, amount, transaction ID and receiving account in your bank app. Do not pay again.':
+    'Open Inbox activity to check the available alerts.';
+  $('state').textContent=manual?'PAID · MANUAL':unique?'CREDIT DETECTED':review?'REVIEW':o.status;
   $('state').className='badge '+(o.status==='PAID'?'bright':o.status==='PENDING'?'amber':'');
-  $('qr').hidden=$('pending').hidden=o.status!=='PENDING';
+  $('qr').hidden=$('download').hidden=o.status!=='PENDING'||!!review;
+  $('pending').hidden=o.status!=='PENDING';
+  $('evidence').hidden=o.status==='PAID';
   $('total').textContent='₹'+o.amount;
   $('receiver').textContent=o.upi;
   $('reference').textContent=o.id;
   $('expires').textContent=o.status==='PENDING'?'Expires '+dateTime(o.expires):'Created '+dateTime(o.created);
-  $('explain').textContent={
+  $('explain').textContent=review?'':manual?'Manually confirmed · '+o.tx+' · '+dateTime(o.confirmed_at):{
     PENDING:'Waiting for an authenticated credit email. Missing payment note? Check Inbox activity for review.',
     PAID:'Matched '+o.tx+'. Check receipt in your bank before fulfilment.',
     EXPIRED:'Order expired. Do not use a previously downloaded QR.',
@@ -275,7 +291,7 @@ function renderOrders(list){
     const btn=add(box,'button','');
     btn.className=o.id===selected?.id?'active':'';
     add(btn,'span','₹'+o.amount);
-    add(btn,'span',o.status).className='badge';
+    add(btn,'span',o.review?'REVIEW':o.match_method==='MERCHANT_CONFIRMED'?'PAID · MANUAL':o.status).className='badge';
     add(btn,'code',o.id);
     btn.onclick=()=>{revision++;renderOrder(o);renderOrders(list);reveal()};
   }
@@ -336,6 +352,19 @@ if(page==='dashboard'){
       $('scanResult').textContent='Checked '+data.checked+' alerts'+(summary?' · '+summary:'')+(data.more?' · More alerts exist':'');
     }catch(e){$('scanResult').textContent=e.message}
     finally{scanning=false;cooldown=Date.now()+1500}
+  });
+  action('bankConfirm',async()=>{
+    const order=selected, credit=order?.review;
+    if(credit?.state!=='CREDIT_DETECTED')return;
+    const question='Have you checked ₹'+order.amount+' from '+(credit.payer||'this payer')+
+      ' in your bank app? Confirm that '+credit.tx+' belongs to '+order.id+
+      ' at '+order.upi+'. This will mark the order PAID · MANUAL.';
+    if(!confirm(question))return;
+    const result=await request(api+'payments/'+order.id+'/confirm-receipt','POST',{
+      provider:credit.provider,transaction_id:credit.tx,bank_checked:true
+    });
+    revision++;
+    if(selected?.id===order.id)renderOrder(result);
   });
   action('cancel',async()=>{
     const id=selected.id;

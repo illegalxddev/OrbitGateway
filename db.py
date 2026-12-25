@@ -50,6 +50,11 @@ def init():
           uid TEXT REFERENCES users, message TEXT, provider TEXT, tx TEXT, paise INTEGER,
           payer TEXT, note TEXT, received INTEGER, result TEXT, matched TEXT UNIQUE,
           PRIMARY KEY(uid,message), UNIQUE(uid,provider,tx));
+        CREATE TABLE IF NOT EXISTS confirmations(
+          ref TEXT PRIMARY KEY REFERENCES orders(id), uid TEXT NOT NULL REFERENCES users,
+          provider TEXT NOT NULL, tx TEXT NOT NULL, confirmed INTEGER NOT NULL,
+          UNIQUE(uid,provider,tx));
+        CREATE INDEX IF NOT EXISTS review_search ON credits(uid,paise,received);
         CREATE INDEX IF NOT EXISTS recent ON credits(uid,received DESC);
         CREATE INDEX IF NOT EXISTS order_history ON orders(uid,created DESC);
         CREATE INDEX IF NOT EXISTS pending ON orders(uid,status,expires);
@@ -83,7 +88,7 @@ def create_order(user, paise, idem):
         if prev:
             if prev["paise"] != paise or prev["upi"] != user["upi"]:
                 raise ValueError("Idempotency key already used for a different request")
-            return public_order(dict(prev))
+            return describe(c, prev)
         ref = "ORBITPAY-" + "".join(secrets.choice(ALPHABET) for _ in range(12))
         stamp = now()
         c.execute("INSERT INTO orders VALUES (?,?,?,?,?,?,?,'PENDING',NULL,?)",
@@ -136,3 +141,70 @@ def record(user, msg_id, received, alert):
             c.execute("UPDATE orders SET status='PAID',tx=? WHERE uid=? AND id=?",
                       (alert.tx, uid, matched))
         return result
+
+def suggestion(c, row):
+    """A possible credit for review only. Amount and time never prove ownership."""
+    if row["status"] != "PENDING" or row["expires"] <= now():
+        return None
+    candidates = c.execute("""
+        SELECT provider,tx,payer,received FROM credits
+        WHERE uid=? AND paise=? AND received>=? AND received<?
+        AND (?='Auto' OR provider=?) AND matched IS NULL AND note IS NULL
+        AND result='MANUAL_REVIEW' ORDER BY received DESC LIMIT 2""",
+        (row["uid"], row["paise"], row["created"], row["expires"],
+         row["provider"], row["provider"])).fetchall()
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        return {"state":"AMBIGUOUS"}
+    credit = candidates[0]
+    # Count even cancelled/paid orders that were valid when the email arrived.
+    # A previously saved QR can still be used outside this application.
+    orders = c.execute("""
+        SELECT id FROM orders WHERE uid=? AND paise=? AND created<=? AND expires>?
+        AND provider IN ('Auto',?) LIMIT 2""",
+        (row["uid"],row["paise"],credit["received"],credit["received"],credit["provider"])).fetchall()
+    if len(orders) != 1 or orders[0]["id"] != row["id"]:
+        return {"state":"AMBIGUOUS"}
+    return {"state":"CREDIT_DETECTED", **dict(credit)}
+
+
+def describe(c, row):
+    data = public_order(row)
+    data["review"] = suggestion(c, row)
+    data["match_method"] = None
+    if data["status"] == "PAID":
+        audit = c.execute("SELECT confirmed FROM confirmations WHERE ref=? AND uid=?",
+                          (row["id"],row["uid"])).fetchone()
+        data["match_method"] = "MERCHANT_CONFIRMED" if audit else "REFERENCE"
+        if audit:
+            data["confirmed_at"] = audit["confirmed"]
+    return data
+
+
+def confirm(user, ref, provider, tx):
+    """Session owner explicitly checked the bank. Never called by the worker or API keys."""
+    uid = user["uid"]
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM orders WHERE uid=? AND id=?", (uid,ref)).fetchone()
+        if not row:
+            raise LookupError("Unknown payment")
+        review = suggestion(c,row)
+        if (not review or review["state"] != "CREDIT_DETECTED" or review["provider"] != provider
+                or review["tx"] != tx):
+            raise ValueError("This credit is no longer uniquely available. Refresh the order.")
+        active = c.execute("SELECT upi,provider,token FROM users WHERE uid=?", (uid,)).fetchone()
+        if not active["token"] or row["upi"] != active["upi"] or active["provider"] not in ("Auto",provider):
+            raise ValueError("Check the connected account and UPI settings.")
+        stamp = now()
+        if stamp >= row["expires"]:
+            raise ValueError("Order expired")
+        used = c.execute("""UPDATE credits SET matched=?,result='MERCHANT_CONFIRMED'
+                          WHERE uid=? AND provider=? AND tx=? AND matched IS NULL AND note IS NULL""",
+                         (ref,uid,provider,tx))
+        if used.rowcount != 1:
+            raise ValueError("Credit unavailable")
+        c.execute("INSERT INTO confirmations VALUES(?,?,?,?,?)",(ref,uid,provider,tx,stamp))
+        c.execute("UPDATE orders SET status='PAID',tx=? WHERE uid=? AND id=?",(tx,uid,ref))
+        return describe(c,c.execute("SELECT * FROM orders WHERE id=?", (ref,)).fetchone())
