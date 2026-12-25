@@ -1,16 +1,44 @@
-# OrbitGateway · v0.0.1 Beta
+# OrbitGateway · v0.0.2 Beta
 
 **Start here** · [Step-by-step Ubuntu setup in Hinglish](SETUP.md) covers Google OAuth, DNS, HTTPS, existing installs and the first live read test.
 
-Self-hosted UPI credit email monitor and payment matching API. Built for a small, private pilot on one CPU and 1 GB RAM. Python 3.10+, FastAPI, SQLite WAL, one Uvicorn process. The three-page sample website is a connection console with no checkout.
+Self-hosted UPI credit email monitor and payment matching API. Built for a small, private pilot on one CPU and 1 GB RAM. Python 3.10+, FastAPI, SQLite WAL, one Uvicorn process. Three pages cover Google setup, merchant-side QR tests, live inbox diagnostics and transactions.
 
 **Test software.** A match means a supported email satisfied the configured rules. It cannot establish bank settlement, UPI ID ownership or a credit to a particular UPI handle. Do not automate fulfilment or release funds from this signal. Confirm important transactions in the bank app. No Google verification, provider endorsement or live bank testing is claimed.
+
+## Upgrade from v0.0.1
+
+In the existing VPS checkout, run the commands in sequence. If you installed from a ZIP, extract the latest archive into a fresh directory and run the last two commands there.
+
+~~~bash
+cd ~/OrbitGateway
+git pull --ff-only origin main
+sudo bash update.sh
+curl -fsS https://api.orbitpaygateway.xyz/health
+~~~
+
+Look for version **0.0.2-beta**. Hard-refresh [Dashboard](https://orbitpaygateway.xyz/dashboard). The updater uses the existing virtualenv, installs libqrencode4 if missing, runs offline tests and creates a private backup of the installed source, environment and SQLite database under /var/backups/orbitgateway. It restarts the backend and rolls back the application code on a failed local health check. It leaves credentials, sessions, orders, DNS and Caddy configuration in place. Keep backups private. This release adds an order index and preserves the existing tables.
+
+- **Settings** · Connect Gmail, test read access and save your UPI ID. Revoke any exposed API key immediately. The dashboard uses a browser session and never asks for a key to make a QR.
+- **Payment QR** · Enter an INR amount and generate a payment request. The image is created locally. Creating the QR does not transfer money. Approving the QR in a payment app makes a **real transfer**. Check the payee before approval. Select a recent order, copy its reference, download a pending PNG, check its transaction ID/RRN or cancel. Cancellation and expiry stop matching and serving the image. They cannot invalidate a screenshot or block a UPI transfer.
+- **Inbox activity** · View worker checks, message inspections, latest credit alerts and up to 30 recent events per user. The last checked message reports only the receipt time and supported provider, never a subject or body. Counters and events are in memory and reset on reconnect or service restart. Rechecks count again. Manual scans inspect at most 10 matching emails in the past 24 hours since connection and enforce a 15 second cooldown. The normal incremental worker continues afterwards. Absence of a note requires review even if the transaction ID is supplied.
+- **API playground** · Run same-origin, read-only health, Gmail status, recent order, selected order and transaction queries with HTTP status, JSON and duration. Use the payment form for create, cancel and verify. Responses contain private account data. Keep them out of public screenshots.
+
+### Added endpoints
+
+| Route | Access | Result |
+|---|---|---|
+| GET /api/v1/payments | Session or key | Latest 12 orders by default, limit up to 50 |
+| GET /api/v1/payments/{ref}/qr.png | Session or key | PNG for a pending order owned by that account |
+| POST /api/v1/gmail/scan | Dashboard session and matching Origin | Rescan summary, with no history cursor reset |
+| GET /api/v1/gmail/status | Session or key | Worker counters, timestamps, errors and recent events |
 
 ## Try it locally
 
 Run from the directory containing this file. The site and API docs work without secrets. Sign-in requires the Google setup below.
 
 ~~~bash
+sudo apt-get install -y libqrencode4 python3-venv
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -18,7 +46,7 @@ python -m unittest discover -s tests -v
 python -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-access-log
 ~~~
 
-Open http://localhost:8000 and http://localhost:8000/docs. For local sign-in copy .env.example to .env, use BASE_URL=http://localhost:8000 and GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google/callback, then register the same callback in Google. Generate ENCRYPTION_KEY locally with:
+For optional dashboard logic tests run node tests/dashboard.cjs with Node 20+. Open http://localhost:8000 and http://localhost:8000/docs. For local sign-in copy .env.example to .env, use BASE_URL=http://localhost:8000 and GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google/callback, then register the same callback in Google. Generate ENCRYPTION_KEY locally with:
 
 ~~~bash
 python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
@@ -64,7 +92,7 @@ If validation fails, remove the new import before reloading. Disable caching on 
 ## Test the connection
 
 - **Home** → Continue with Google. Grant read-only access using an allowed test account.
-- **Dashboard** → Test Gmail read. The test requests the mailbox profile and a minimal message-list response. Save your own UPI ID and choose Auto, FamApp or Kotak811. Saving validates syntax only. Changing the ID or provider cancels pending orders. Create a key and store it securely. Rotation invalidates the old key.
+- **Dashboard → Settings** → Test Gmail read. The test requests the mailbox profile and a minimal message-list response. Save your own UPI ID and choose Auto, FamApp or Kotak811. Saving validates syntax only. Changing the ID or provider cancels pending orders. Create a key and store it securely. Rotation invalidates the old key.
 - **Transactions** shows the latest 50 supported alerts and their match state. Search or filter those rows. Only new alerts from first connection are monitored. No old alerts are imported on first login.
 - The worker targets one incremental history check per second per connected inbox. It skips overlapping cycles and backs off on errors. The UI refreshes every two seconds while visible. Sync duration measures an API cycle, not transfer time. Bank delivery, Google quotas and retries can add delays. A stale Gmail cursor triggers a recovery search covering up to the preceding 24 hours. Check older gaps manually. See [Gmail sync](https://developers.google.com/workspace/gmail/api/guides/sync) and [quota limits](https://developers.google.com/workspace/gmail/api/reference/quota).
 - A signed-in session lasts 12 hours. Sign out leaves background sync running. Disconnect stops sync, removes the stored token, attempts Google revocation, revokes the key and cancels pending orders. Confirm revocation in [Google Account](https://myaccount.google.com/connections) if the remote call fails.
@@ -87,7 +115,7 @@ curl -fsS "$API/transactions" -H "Authorization: Bearer $ORBIT_KEY"
 unset ORBIT_KEY
 ~~~
 
-Amounts are decimal INR strings with up to two decimal places. The returned UPI URI carries the original amount and a random case-sensitive ORBITPAY- reference with 12 alphanumeric characters. Orders expire after six hours. Timestamps are Unix milliseconds. Transactions use integer paise. Use a fresh idempotency key for each distinct order.
+Amounts are decimal INR strings with up to two decimal places. The returned qr_url points to the authenticated PNG endpoint. The returned UPI URI carries the original amount and a random case-sensitive ORBITPAY- reference with 12 alphanumeric characters. Orders expire after six hours. Timestamps are Unix milliseconds. Transactions use integer paise. Use a fresh idempotency key for each distinct order.
 
 - POST /api/v1/payments/{ref}/cancel cancels a pending order.
 - POST /api/v1/payments/{ref}/verify with {"transaction_id":"EXAMPLE123456"} compares existing inbox evidence. It cannot force a status change.

@@ -33,7 +33,8 @@ def lock(uid):
 
 def status(uid):
     return STATUS.setdefault(uid, dict(last_sync=None, latency_ms=None, last_event=None,
-                                       error=None, retry_at=0, messages=0, failures=0))
+                                       error=None, retry_at=0, messages=0, failures=0, checks=0,
+                                       last_scan=0, last_mail=None, events=[]))
 
 
 def allowed(email):
@@ -67,30 +68,56 @@ async def access_for(http, user):
     return data["access_token"]
 
 
-async def inspect_message(http, token, user, mid):
+def event(uid, code, provider=None, received=None, source="worker"):
+    state = status(uid)
+    item = {"at": db.now(), "code": code, "provider": provider,
+            "received": received, "source": source}
+    state["last_event"] = code
+    state["events"] = [item, *state["events"][:29]]
+
+
+async def inspect_message(http, token, user, mid, source="worker"):
+    # Keep sender addresses, subjects and message bodies out of telemetry.
+    uid = user["uid"]
+    state = status(uid)
+    provider = received = None
+
+    def finish(code):
+        event(uid, code, provider, received, source)
+        return code
+
+
     try:
         meta = await get(http, token, "messages/"+mid, {
             "format":"metadata", "metadataHeaders":["From","Authentication-Results"],
             "fields":"id,internalDate,labelIds,sizeEstimate,payload(headers)"})
+        state["messages"] += 1
+        received = int(meta["internalDate"])
         provider = alerts.sender(meta)
+        if not state["last_mail"] or received >= state["last_mail"]["received"]:
+            state["last_mail"] = {"received": received, "provider": provider}
         if not provider:
             return
+        if received < user["since"]:
+            return finish("OUT_OF_WINDOW")
+        if set(meta.get("labelIds", [])) & {"SPAM","TRASH","SENT","DRAFT"}:
+            return finish("EXCLUDED_FOLDER")
         if not alerts.trusted(meta, provider):
-            return "AUTH_OR_LABEL_REJECTED"
+            return finish("AUTH_REJECTED")
         if meta.get("sizeEstimate", 0) > 1500000:
-            return "OVERSIZED"
+            return finish("OVERSIZED")
         msg = await get(http, token, "messages/"+mid, {"format":"full"})
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
-            return "REMOVED"
+            return finish("REMOVED")
         raise
     try:
         alert = alerts.read_alert(msg)
         if alert and alert.provider == provider:
-            return db.record(user, mid, int(msg["internalDate"]), alert)
+            return finish(db.record(user, mid, int(msg["internalDate"]), alert))
     except (ValueError, KeyError, UnicodeError, AssertionError, RecursionError):
         pass
-    return "UNRECOGNIZED"
+    return finish("UNRECOGNIZED")
 
 
 async def sync(http, user):
@@ -111,7 +138,7 @@ async def sync(http, user):
             after = max(user["since"]//1000-1, int(time.time())-86400)
             params = {"q":"after:"+str(after)+" {from:no-reply@famapp.in from:no-reply@kotak.com}",
                       "maxResults":100}
-            status(uid)["last_event"] = "RECOVERING_24H"
+            event(uid, "RECOVERING_24H")
             continue
         if path == "history":
             ids = [m["message"]["id"] for h in page.get("history", [])
@@ -120,10 +147,7 @@ async def sync(http, user):
         else:
             ids = [m["id"] for m in page.get("messages", [])]
         for mid in dict.fromkeys(ids):
-            event = await inspect_message(http, token, user, mid)
-            if event:
-                status(uid)["last_event"] = event
-            status(uid)["messages"] += 1
+            await inspect_message(http, token, user, mid)
         if "nextPageToken" not in page:
             break
         params["pageToken"] = page["nextPageToken"]
@@ -143,6 +167,7 @@ async def poll(http, uid):
             return
         start = time.monotonic()
         try:
+            s["checks"] += 1
             await sync(http, user)
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
@@ -159,6 +184,8 @@ async def poll(http, uid):
             s.update(last_sync=db.now(), latency_ms=round(1000*(time.monotonic()-start)),
                      error=None, failures=0, retry_at=0)
             return
+        if not s["failures"]:
+            event(uid, "SYNC_ERROR")
         s["failures"] += 1
         delay = min(300, 2**min(9,s["failures"])) + secrets.randbelow(3)
         s.update(error=reason, retry_at=db.now()+delay*1000)
@@ -182,3 +209,21 @@ async def worker(http):
         for task in tasks.values():
             task.cancel()
         await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+async def rescan(http, user):
+    """Recheck up to ten provider messages without advancing the history cursor.
+
+    Caller holds the same mailbox lock as poll(). No older history is imported.
+    """
+    token = await access_for(http, user)
+    after = max(user["since"]//1000 - 1, int(time.time()) - 86400)
+    page = await get(http, token, "messages", {
+        "q": "after:"+str(after)+" {from:no-reply@famapp.in from:no-reply@kotak.com}",
+        "maxResults": 10, "fields":"messages(id),nextPageToken"})
+    results = {}
+    for mid in dict.fromkeys(m["id"] for m in page.get("messages", [])):
+        code = await inspect_message(http, token, user, mid, "manual") or "OTHER_SENDER"
+        results[code] = results.get(code, 0)+1
+    if not results:
+        event(user["uid"], "SCAN_EMPTY", source="manual")
+    return {"checked":sum(results.values()), "results":results, "more":bool(page.get("nextPageToken"))}

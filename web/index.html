@@ -19,7 +19,7 @@
 <section id="home" hidden>
 <div class="hero">
 <div class="copy">
-<div class="tag"><i></i> V0.0.1 &nbsp; / &nbsp; PRIVATE BETA</div>
+<div class="tag"><i></i> V0.0.2 &nbsp; / &nbsp; PRIVATE BETA</div>
 <h1>Your payment<br>inbox, <em>in sync.</em></h1>
 <p>Connect Gmail to track incoming UPI credits and check payment references from FamApp and Kotak811.</p>
 <div class="buttons">
@@ -62,7 +62,81 @@
 </div>
 </section>
 <section id="dashboard" hidden>
-<div class="intro"><div class="eyebrow">WORKSPACE / 01</div><h2>Dashboard</h2><p>Manage your inbox, receiving address and API access.</p></div>
+<div class="intro desk"><div class="eyebrow">WORKSPACE / 01</div><h2>Dashboard</h2>
+<p id="accountLine">Checking your Gmail connection…</p></div>
+<div class="tools" aria-label="Dashboard sections">
+<button data-panel="payments">Payment QR</button><button data-panel="inbox">Inbox activity</button>
+<button data-panel="play">API playground</button><button data-panel="prefs">Settings</button>
+</div>
+<div class="signal">
+<div><span>Gmail checks</span><b id="checks">—</b></div>
+<div><span>Messages checked</span><b id="processed">—</b></div>
+<div><span>Last sync</span><b id="pulse">—</b></div>
+<div><span>Mail worker</span><b id="running">Waiting</b></div>
+</div>
+<div id="payments" class="panel">
+<div class="grid">
+<article class="builder">
+<div class="row"><h3>Generate test QR</h3><span class="badge amber">Real UPI</span></div>
+<p>Creating a QR is free. Approving it in a UPI app sends real money to the address below.</p>
+<div id="destination">Waiting for account…</div>
+<button id="configure" hidden>Open settings →</button>
+<form id="generate">
+<label>Amount in INR<div class="money"><span>₹</span><input id="amount" inputmode="decimal" maxlength="12" value="1.00" autocomplete="off" required></div></label>
+<button class="accent" id="make" disabled>Generate QR</button>
+</form>
+<small id="orderHint">No API key needed. Every order gets a unique reference.</small>
+<div class="history"><h4>Recent orders</h4><div id="orders">No orders yet.</div></div>
+</article>
+<article class="preview">
+<div class="row"><h3>Payment status</h3><span class="badge" id="state" aria-live="polite">No order</span></div>
+<div id="blank">
+<svg width="74" height="74" viewBox="0 0 72 72" fill="none" stroke="currentColor" stroke-width="4" aria-hidden="true"><path d="M5 25V6H25M47 6H67V25M67 47V66H47M25 66H5V47"/><path d="M16 16H30V30H16ZM42 16H56V30H42ZM16 42H30V56H16ZM42 42H49V49H56V56M42 53V58M55 40V44"/></svg>
+<h3>Your QR will appear here</h3><p>Create an order or select one from recent orders.</p></div>
+<div id="order" hidden>
+<div class="qrbox"><img id="qr" width="240" height="240" alt="UPI payment QR"><div id="total"></div><div id="receiver"></div></div>
+<small id="expires"></small>
+<div class="refline"><code id="reference"></code><button id="copyRef">Copy</button></div>
+<div class="buttons" id="pending"><a class="button" id="download">Download PNG</a><button id="cancel">Cancel order</button></div>
+<p id="explain"></p>
+<form id="evidence"><label>Transaction ID or RRN<input id="tx" placeholder="From the credit alert" maxlength="35" pattern="[A-Za-z0-9]{8,35}" required></label>
+<button id="compare">Verify transaction</button></form>
+<small id="verdict" role="status"></small>
+</div>
+</article>
+</div>
+</div>
+<div id="inbox" class="panel" hidden>
+<div class="grid">
+<article><div class="row"><h3>Gmail monitor</h3><button id="scan" class="accent" disabled>Scan inbox now</button></div>
+<p>Recheck up to 10 recent FamApp and Kotak811 alerts from the last 24 hours, since connection.</p>
+<dl><dt>Last message checked</dt><dd id="mailtime">—</dd><dt>Source</dt><dd id="mailsource">—</dd>
+<dt>Sync duration</dt><dd id="duration">—</dd><dt>Poll target</dt><dd id="interval">—</dd></dl>
+<small id="scanResult" role="status">Counters reset on restart or reconnect. Repeat scans count messages again.</small>
+</article>
+<article><div class="row"><h3>Verification log</h3><span class="badge">Latest 30</span></div>
+<div id="events">Waiting for a supported alert.</div>
+<small>Only provider, time and result are shown. Message bodies stay private.</small></article>
+</div>
+<article class="ledger"><div class="row"><h3>Latest credits</h3><a class="purple" href="/transactions">View all →</a></div><div id="credits"></div></article>
+</div>
+<div id="play" class="panel" hidden>
+<article class="ledger">
+<div class="row"><h3>API playground</h3><a href="/docs" class="purple">Swagger docs ↗</a></div>
+<p>Uses your signed-in session. No keys or secrets to paste. Create real orders in Payment QR.</p>
+<label>Request<select id="route">
+<option value="/health">GET /health</option>
+<option value="/api/v1/gmail/status">GET /api/v1/gmail/status</option>
+<option value="/api/v1/payments">GET /api/v1/payments</option>
+<option value="/api/v1/transactions">GET /api/v1/transactions</option>
+<option value="current">GET /api/v1/payments/{selected order}</option>
+</select></label>
+<div class="buttons"><button id="run" class="accent">Send request</button><span id="httpStatus" role="status"></span></div>
+<small id="endpoint">Waiting for a request.</small>
+<pre id="response" tabindex="0">The JSON response will appear here.</pre>
+</article>
+</div>
+<div id="prefs" class="panel" hidden>
 <div class="grid">
 <article><div class="row"><h3>Google account</h3><span class="badge" id="linked">Offline</span></div>
 <p id="email">Connect Gmail to start monitoring incoming credits.</p>
@@ -75,13 +149,14 @@
 <button class="accent">Save settings</button></form>
 <small>Changing these settings cancels pending orders. Saving an ID only checks its format.</small></article>
 <article><div class="row"><h3>API key</h3><span id="tail" class="badge">No key</span></div>
-<p>Use a bearer key for server requests. Each new key replaces the previous one.</p>
+<p>Server integrations only. Never put a key in a QR, chat or screenshot. Rotate it if exposed.</p>
 <div class="buttons"><button id="key">Create key</button><button id="revoke" hidden>Revoke</button></div>
-<div id="secret" hidden><label>Copy now. Shown once.<input readonly id="value"></label><button id="copy">Copy key</button></div>
+<div id="secret" hidden><label>Copy now. Shown once.<input type="password" autocomplete="off" readonly id="value"></label><button id="copy">Copy key</button></div>
 </article>
 <article><h3>Sync diagnostics</h3>
 <dl><dt>Last successful check</dt><dd id="last">—</dd><dt>Sync duration</dt><dd id="speed">—</dd><dt>Target interval</dt><dd id="rate">—</dd><dt>Messages checked this run</dt><dd id="count">—</dd></dl>
 <a class="purple" href="/transactions">Open transactions →</a></article>
+</div>
 </div>
 </section>
 <section id="transactions" hidden>
@@ -99,6 +174,6 @@
 </aside>
 <div id="diagnostic" hidden></div>
 </main>
-<footer class="wrap"><span>OrbitGateway &nbsp; / &nbsp; v0.0.1 Beta</span><a href="https://github.com/illegalxddev/OrbitGateway" target="_blank" rel="noopener">Source on GitHub ↗</a>
+<footer class="wrap"><span>OrbitGateway &nbsp; / &nbsp; v0.0.2 Beta</span><a href="https://github.com/illegalxddev/OrbitGateway" target="_blank" rel="noopener">Source on GitHub ↗</a>
 <form method="post" action="/auth/logout" id="logout" hidden><button>Sign out</button></form></footer>
 </body></html>

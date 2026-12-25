@@ -1,8 +1,29 @@
-# OrbitGateway v0.0.1 Beta · Ubuntu VPS setup
+# OrbitGateway v0.0.2 Beta · Ubuntu VPS setup
 
 Ye guide Ubuntu 22.04 / 24.04, systemd aur public IPv4 wale VPS ke liye hai. Domain **orbitpaygateway.xyz** hai. Project, GitHub repo aur Linux service ka naam OrbitGateway hi hai.
 
-Website par Google login, Gmail test, UPI settings aur transaction monitor hain. Payment orders API se create hote hain. Is beta mein direct checkout page nahi hai.
+Website par Google login, Gmail test, UPI settings aur transaction monitor hain. Merchant dashboard aur API dono se payment QR generate kar sakte ho.
+
+## v0.0.1 already installed hai?
+
+Existing VPS par setup.sh dobara chalane ki zaroorat nahi hai. Usi user se login karo jisne git clone kiya tha. Pehle confirm karo ki repo folder sahi hai. Agar purani API key kabhi QR ya chat mein paste ki thi to use Dashboard mein Revoke ya Rotate karo.
+
+~~~bash
+cd ~/OrbitGateway &&
+git pull --ff-only origin main &&
+sudo bash update.sh &&
+curl -fsS https://api.orbitpaygateway.xyz/health
+~~~
+
+Agar pehle ZIP use ki thi, nayi ZIP ek alag folder mein unzip karo. Uske OrbitGateway folder mein sudo bash update.sh chalao. Existing service ka naam orbitgateway hai. Nayi install ke liye neeche Step 1 se shuru karo.
+
+- Update script pehle staged code ke tests chalati hai. Phir /var/backups/orbitgateway ke andar env, installed source aur SQLite ka private backup banati hai. Backup ko public share mat karna.
+- Backend restart hota hai. Local health check fail hua toh script previous code restore karti hai. Existing DB, Google client, stored API keys aur Caddy settings preserve hote hain.
+- Health response mein version 0.0.2-beta aur ok true dekho. Browser mein Ctrl + Shift + R karo.
+- Dashboard → Settings → Test Gmail read. UPI ID check karo. Payment QR → amount → Generate QR. API key paste karne ki zaroorat nahi hai. Download PNG aur recent orders yahin hain.
+- QR banana free hai. UPI app mein approve karne par asli paise transfer honge. Test ke liye sirf QR generate karke Cancel order bhi kar sakte ho. Purane saved QR ko cancel ke baad bhi UPI app accept kar sakti hai.
+- Inbox activity → Scan inbox now se pichhle 24 hours ke maximum 10 supported email alerts check honge. Connection se pehle ke credits import nahi honge. Gmail checks badhne ka matlab worker chal raha hai. Result ke liye verification log aur latest credits dekho.
+- Verify transaction mein transaction ID ya RRN enter karo. Note missing hone par MANUAL_REVIEW hi rahega. API playground → request select karo → Send request se HTTP status, response time aur JSON milega.
 
 ## 1. DNS aur network
 
@@ -92,7 +113,7 @@ ZIP ko SFTP se VPS ke home folder mein upload karo. Filename same rakho.
 cd ~
 sudo apt-get update
 sudo apt-get install -y unzip
-unzip OrbitGateway-v0.0.1-beta-orbitpaygateway.zip -d OrbitGateway-upload
+unzip OrbitGateway-v0.0.2-beta.zip -d OrbitGateway-upload
 cd OrbitGateway-upload/OrbitGateway
 ~~~
 
@@ -143,13 +164,13 @@ curl -fsS https://api.orbitpaygateway.xyz/health
 Expected service status active hai. JSON mein ok true aur oauth_configured true check karo. Isse server config confirm hota hai. Actual Gmail access agle step mein check hoga.
 
 1. [Home](https://orbitpaygateway.xyz/) → Continue with Google → test Gmail select karo → Gmail read consent allow karo.
-2. [Dashboard](https://orbitpaygateway.xyz/dashboard) → **Test Gmail read**. Successful message, Last successful check aur Syncing status dekho.
+2. [Dashboard](https://orbitpaygateway.xyz/dashboard) → Settings → **Test Gmail read**. Successful message, Last successful check aur Syncing status dekho.
 3. UPI ID enter karo. FamApp / Kotak811 / Auto detect select karo → Save settings. UPI format check hota hai. Ownership verify nahi hoti.
 4. [Transactions](https://orbitpaygateway.xyz/transactions) par naya supported credit alert check karo. First connection ke pehle wale emails import nahi hote. Gmail worker ka target 1 second hai, website 2 seconds mein refresh hoti hai. Email delivery ka time alag hai.
 
 ## 6. Bina paise transfer kiye API test
 
-1. Dashboard → Create key. Key ek baar dikhegi. Password manager mein save karo.
+1. Dashboard → Settings → Create key. Key ek baar dikhegi. Password manager mein save karo.
 2. [API docs](https://api.orbitpaygateway.xyz/docs) → Authorize → sirf key paste karo → Authorize → Close.
 3. GET /api/v1/gmail/status → Try it out → Execute. Apna email aur connected true check karo.
 4. POST /api/v1/payments → Try it out → neeche ka JSON enter karo → Execute.

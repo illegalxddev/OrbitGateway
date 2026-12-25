@@ -7,15 +7,16 @@ dest=/opt/orbitgateway
 envfile=/etc/orbitgateway.env
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv ca-certificates curl
+apt-get install -y python3 python3-venv ca-certificates curl libqrencode4
 python3 -c 'import sys; assert sys.version_info >= (3,10), "Use Python 3.10+"'
 if ! id orbitgateway >/dev/null 2>&1; then
     useradd --system --user-group --home-dir /var/lib/orbitgateway --shell /usr/sbin/nologin orbitgateway
 fi
-install -d -m 755 "$dest" "$dest/web" "$dest/tests"
-install -m 644 main.py db.py alerts.py gmail.py requirements.txt "$dest/"
+install -d -m 755 "$dest" "$dest/web" "$dest/tests" "$dest/deploy"
+install -m 644 main.py db.py alerts.py gmail.py payment_qr.py requirements.txt .env.example "$dest/"
 install -m 644 web/{app.js,index.html,style.css,orbit.svg} "$dest/web/"
-install -m 644 tests/test_beta.py "$dest/tests/"
+install -m 644 deploy/{Caddyfile,configure.py} "$dest/deploy/"
+install -m 644 tests/{test_beta.py,test_setup.py} "$dest/tests/"
 python3 -m venv "$dest/.venv"
 "$dest/.venv/bin/python" -m pip install --no-cache-dir -r "$dest/requirements.txt"
 (cd "$dest" && runuser -u orbitgateway -- .venv/bin/python -B -m unittest discover -s tests)

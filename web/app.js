@@ -28,8 +28,8 @@ function notice(msg){
 const error=new URLSearchParams(location.search).get('error');
 if(error){notice(messages[error]||'Sign-in failed'); history.replaceState(null,'',location.pathname)}
 const api='/api/v1/';
-async function request(path,method='GET',body){
-  const r=await fetch(path,{method,headers:body?{'Content-Type':'application/json'}:{},
+async function request(path,method='GET',body,headers={}){
+  const r=await fetch(path,{method,headers:body?{'Content-Type':'application/json',...headers}:headers,
     body:body?JSON.stringify(body):undefined});
   if(r.status===401 && method==='GET' && path===api+'gmail/status')return null;
   if(!r.ok){
@@ -114,8 +114,9 @@ async function sync(){
     if(!health || !checked)health=await request('/health');
     const previous=me;
     me=await request(api+'gmail/status');
-    if(previous && !me){location.replace('/');return}
+    if(previous && previous.email!==me?.email){location.replace('/');return}
     display();
+    if(page==='dashboard')await updateWorkspace();
     if(page==='transactions'){
       const data=me?await request(api+'transactions'):[];
       if(!checked||JSON.stringify(rows)!==JSON.stringify(data)){rows=data;render()}
@@ -123,6 +124,7 @@ async function sync(){
     checked=true;
   }catch(e){
     checked=false;
+    if(page==='dashboard'){$('running').textContent='Offline';$('running').className='';$('make').disabled=true;}
     lamp('server','Unavailable','warn');lamp('worker','Unknown','warn');
     $('diagnostic').textContent='Unable to refresh. Displayed data may be stale.';$('diagnostic').hidden=false;
   }finally{busy=false}
@@ -131,13 +133,13 @@ function action(id,fn){
   $(id).addEventListener('click',async()=>{
     $(id).disabled=true;
     try{await fn();await sync()}catch(e){notice(e.message)}
-    finally{$(id).disabled=false}
+    finally{$(id).disabled=false;if(id==='scan')monitor()}
   });
 }
 $('settings').onsubmit=async e=>{
   e.preventDefault();
   const body=Object.fromEntries(new FormData(e.target));
-  try{await request(api+'config','PUT',body);notice('UPI settings saved.');await sync()}catch(err){notice(err.message)}
+  try{await request(api+'config','PUT',body);notice('UPI settings saved.');pendingId=null;switchPanel('payments');await sync()}catch(err){notice(err.message)}
 };
 action('test',async()=>{
   $('read').textContent='Testing Gmail…';
@@ -165,5 +167,212 @@ action('revoke',async()=>{
 $('search').oninput=$('filter').onchange=render;
 $('refresh').onclick=sync;
 addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+const reasons={
+  MATCHED:'Exact reference and amount matched a credit email. Confirm settlement in your bank.',
+  MANUAL_REVIEW:'Credit found without an eligible matching note. Check the bank before fulfilling.',
+  NO_MATCH:'No credit with this transaction ID in your synced alerts yet.',
+  AMOUNT_MISMATCH:'The credited amount differs from the order.',
+  DIFFERENT_ORDER:'This reference belongs to another order.',
+  OUT_OF_WINDOW:'The alert falls outside the allowed time window.',
+  AUTH_REJECTED:'Sender authentication was missing, ambiguous or did not pass.',
+  EXCLUDED_FOLDER:'Mail excluded by its spam, trash, draft or sent label.',
+  FILTERED:'Provider excluded by the receiving account settings.',
+  UNRECOGNIZED:'Unsupported format, non-credit message or missing transaction details.',
+  DUPLICATE:'Already recorded. No second credit was added.',
+  SCAN_EMPTY:'No recent messages from the supported senders.',
+  SCAN_ERROR:'Manual scan interrupted. Check Gmail access.',
+  SYNC_ERROR:'Sync failed. The worker will retry.',
+  RECOVERING_24H:'Gmail history expired. Checking recent provider messages.',
+  OVERSIZED:'Skipped an oversized message.',REMOVED:'Message no longer available.'
+};
+let selected=null, revision=0, creating=false, scanning=false, cooldown=0, pendingId=null;
+let lastOrders='',lastLog='',lastCredits='',panelName='';
+function switchPanel(name){
+  for(const tab of document.querySelectorAll('[data-panel]')){
+    const active=tab.dataset.panel===name;
+    $(tab.dataset.panel).hidden=!active;
+    tab.setAttribute('aria-pressed',String(active));
+  }
+  panelName=name;
+}
+function add(parent,tag,text){
+  const el=document.createElement(tag);el.textContent=text;parent.append(el);return el;
+}
+const dateTime=value=>value?new Date(value).toLocaleString('en-IN'):'—';
+function describe(item){
+  const code=item.code;
+  return reasons[code]||code.replaceAll('_',' ');
+}
+function monitor(){
+  const logged=!!me, enabled=!!me?.connected, ready=enabled&&!!me.upi;
+  if(!panelName)switchPanel(ready?'payments':'prefs');
+  $('accountLine').textContent=logged?me.email+' · '+(me.upi||'Save a receiving address'):'Connect Google in Settings to start.';
+  $('destination').textContent=ready?'Pay to  ·  '+me.upi+'  /  '+me.provider:
+    enabled?'Save your UPI ID in Settings first.':'Connect your Gmail account in Settings first.';
+  $('configure').hidden=ready;
+  $('make').disabled=!ready||creating;
+  $('checks').textContent=me?.checks??'—';
+  $('processed').textContent=me?.messages??'—';
+  $('pulse').textContent=stamp(me?.last_sync);
+  $('running').textContent=$('worker').textContent;
+  $('running').className=$('worker').className==='good'?'bright':'';
+  $('duration').textContent=$('speed').textContent;
+  $('interval').textContent=$('rate').textContent;
+  $('mailtime').textContent=dateTime(me?.last_mail?.received);
+  $('mailsource').textContent=me?.last_mail?(me.last_mail.provider||'Other mail · metadata only'):'—';
+  const now=me?.server_time||Date.now();
+  const wait=Math.ceil(Math.max((me?.last_scan||0)+15000-now,(me?.retry_at||0)-now,cooldown-Date.now(),0)/1000);
+  $('scan').disabled=!enabled||scanning||wait>0;
+  $('scan').textContent=scanning?'Scanning…':wait?'Retry in '+wait+' s':'Scan inbox now';
+  const logs=me?.events||[], key=JSON.stringify(logs);
+  if(key!==lastLog){
+    lastLog=key;
+    $('events').replaceChildren();
+    if(!logs.length)$('events').textContent='Waiting for a supported alert.';
+    for(const item of logs){
+      const row=add($('events'),'div','');
+      add(row,'small',stamp(item.at)+' · '+(item.provider||'Gmail')+' · '+item.source);
+      add(row,'span',describe(item));
+    }
+  }
+}
+function renderOrder(o){
+  if(!o)return;
+  const reset=selected?.id!==o.id;
+  if(reset||selected?.status!==o.status){
+    $('verdict').textContent='';
+    if(reset)$('tx').value='';
+    $('qr').removeAttribute('src');
+    if(o.status==='PENDING'){
+      $('qr').src=o.qr_url;
+      $('download').href=o.qr_url;
+      $('download').download=o.id+'.png';
+    }else $('download').removeAttribute('href');
+  }
+  selected=o;
+  $('order').hidden=false;$('blank').hidden=true;
+  $('state').textContent=o.status;
+  $('state').className='badge '+(o.status==='PAID'?'bright':o.status==='PENDING'?'amber':'');
+  $('qr').hidden=$('pending').hidden=o.status!=='PENDING';
+  $('total').textContent='₹'+o.amount;
+  $('receiver').textContent=o.upi;
+  $('reference').textContent=o.id;
+  $('expires').textContent=o.status==='PENDING'?'Expires '+dateTime(o.expires):'Created '+dateTime(o.created);
+  $('explain').textContent={
+    PENDING:'Waiting for an authenticated credit email. Missing payment note? Check Inbox activity for review.',
+    PAID:'Matched '+o.tx+'. Check receipt in your bank before fulfilment.',
+    EXPIRED:'Order expired. Do not use a previously downloaded QR.',
+    CANCELLED:'Order cancelled. A downloaded QR may still send money. Do not use it.'
+  }[o.status];
+}
+function renderOrders(list){
+  const key=JSON.stringify([selected?.id,list]);
+  if(key===lastOrders)return;
+  lastOrders=key;
+  const box=$('orders');box.replaceChildren();
+  if(!list.length)box.textContent='No orders yet.';
+  for(const o of list){
+    const btn=add(box,'button','');
+    btn.className=o.id===selected?.id?'active':'';
+    add(btn,'span','₹'+o.amount);
+    add(btn,'span',o.status).className='badge';
+    add(btn,'code',o.id);
+    btn.onclick=()=>{revision++;renderOrder(o);renderOrders(list);reveal()};
+  }
+}
+function reveal(){
+  if(window.innerWidth<=800)$('state').scrollIntoView({block:'center'});
+}
+async function updateWorkspace(){
+  monitor();
+  if(!me)return;
+  const start=revision;
+  if(panelName==='payments'){
+    const list=await request(api+'payments');
+    if(start!==revision)return;
+    let focus=list.find(x=>x.id===selected?.id);
+    if(!focus&&selected)focus=await request(api+'payments/'+selected.id);
+    if(start!==revision)return;
+    renderOrder(focus||list[0]);renderOrders(list);
+  }
+  if(panelName==='inbox'){
+    const list=await request(api+'transactions?limit=6'),key=JSON.stringify(list);
+    if(key===lastCredits)return;
+    lastCredits=key;
+    $('credits').replaceChildren();
+    if(!list.length)add($('credits'),'p','No supported credit emails recorded.');
+    for(const item of list){
+      const row=add($('credits'),'div','');row.className='entry';
+      for(const text of ['₹'+(item.paise/100).toFixed(2),item.tx,item.provider,item.result.replaceAll('_',' ')])add(row,'span',text);
+    }
+  }
+}
+if(page==='dashboard'){
+  for(const tab of document.querySelectorAll('[data-panel]')){
+    tab.onclick=()=>{switchPanel(tab.dataset.panel);sync()};
+  }
+  $('configure').onclick=()=>switchPanel('prefs');
+  $('qr').onerror=()=>{if(selected?.status==='PENDING')notice('QR unavailable. Check order status or refresh the page.')};
+  $('generate').onsubmit=async e=>{
+    e.preventDefault();
+    if(creating||!me?.upi||!me.connected)return;
+    const amount=$('amount').value.trim();
+    if(!/^(0|[1-9]\d{0,8})(\.\d{1,2})?$/.test(amount)||Number(amount)<=0)
+      return notice('Enter a positive INR amount with up to two decimal places.');
+    if(!pendingId||pendingId.amount!==amount||pendingId.upi!==me.upi)
+      pendingId={amount,upi:me.upi,key:crypto.randomUUID()};
+    creating=true;monitor();notice('');
+    try{
+      const result=await request(api+'payments','POST',{amount},{'Idempotency-Key':pendingId.key});
+      pendingId=null;revision++;renderOrder(result);reveal();await sync();
+    }catch(err){notice(err.message)}
+    finally{creating=false;monitor()}
+  };
+  action('scan',async()=>{
+    scanning=true;monitor();$('scanResult').textContent='Looking for credit alerts…';
+    try{
+      const data=await request(api+'gmail/scan','POST');
+      const summary=Object.entries(data.results).map(([key,n])=>n+' '+key.toLowerCase().replaceAll('_',' ')).join(', ');
+      $('scanResult').textContent='Checked '+data.checked+' alerts'+(summary?' · '+summary:'')+(data.more?' · More alerts exist':'');
+    }catch(e){$('scanResult').textContent=e.message}
+    finally{scanning=false;cooldown=Date.now()+1500}
+  });
+  action('cancel',async()=>{
+    const id=selected.id;
+    if(!confirm('Cancel this order? A downloaded QR may still initiate a transfer.'))return;
+    const result=await request(api+'payments/'+id+'/cancel','POST');
+    revision++;if(selected.id===id)renderOrder(result);
+  });
+  action('copyRef',async()=>{await navigator.clipboard.writeText(selected.id);notice('Order reference copied.')});
+  $('evidence').onsubmit=async e=>{
+    e.preventDefault();
+    if(!selected)return;
+    const id=selected.id;
+    $('compare').disabled=true;
+    try{
+      const result=await request(api+'payments/'+id+'/verify','POST',{transaction_id:$('tx').value.trim()});
+      if(selected.id===id){
+        revision++;renderOrder(result.order);
+        $('verdict').textContent=result.evidence.replaceAll('_',' ')+' · '+describe({code:result.evidence});
+      }
+    }catch(err){notice(err.message)}
+    finally{$('compare').disabled=false}
+  };
+  action('run',async()=>{
+    const route=$('route').value;
+    if(route==='current'&&!selected)return notice('Select an order in Payment QR first.');
+    const path=route==='current'?api+'payments/'+selected.id:route;
+    const started=performance.now();
+    $('endpoint').textContent='GET '+path;
+    $('response').textContent='Sending…';$('httpStatus').textContent='';
+    try{
+      const result=await fetch(path,{mode:'same-origin',redirect:'error'});
+      const data=await result.json();
+      $('httpStatus').textContent='HTTP '+result.status+' · '+Math.round(performance.now()-started)+' ms';
+      $('response').textContent=JSON.stringify(data,null,2);
+    }catch(e){$('response').textContent='Request failed. Check the API connection.'}
+  });
+}
+
 sync();
 if(page!=='home')setInterval(()=>{if(!document.hidden)sync()},2000);

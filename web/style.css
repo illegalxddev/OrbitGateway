@@ -84,3 +84,52 @@ aside>div:nth-child(3){border:0}strong{font-size:13px}aside span{font-size:12px}
 .entry{font-size:14px}.entry small{font-size:12px}.badge{width:fit-content}
 footer.wrap{font-size:12px}.row{flex-wrap:wrap}
 }
+/* v0.0.2 payment workspace */
+.desk{margin:32px 0 20px}.desk h2{font-size:38px}
+.tools{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 22px}
+.tools button{background:transparent;border:1px solid transparent;color:#b4afc9}
+.tools button[aria-pressed=true]{background:#271d43;color:#e5d6ff;border-color:#543989}
+.signal{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px}
+.signal>div{background:#13111f;border-radius:14px;border:1px solid var(--line);padding:15px 20px}
+.signal span,.history h4{font-size:13px;color:var(--muted);font-weight:500}
+.signal b{display:block;font-size:20px;margin-top:4px;font-weight:600;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
+.bright{color:#73e5bf!important}.amber{color:#f5c38f;background:#30231e}
+.builder{background:radial-gradient(ellipse at 100% 0%,#48278642,transparent 56%),var(--panel)}
+#destination,.refline{padding:12px 14px;background:#0e0c18;border:1px solid var(--line);border-radius:10px;margin:16px 0 10px;color:#d9cbfa}
+.money{display:flex;align-items:center;padding:10px 16px;margin-top:7px;background:#0b0b13;border-radius:12px;border:1px solid #39354d;color:#bcabdf;font-size:25px}
+.money:focus-within{border-color:var(--purple)}
+.money input{font-size:28px;font-weight:600;background:transparent;margin:0;border:0;padding:2px 12px;outline:none}
+#make{width:100%;font-weight:600;font-size:15px;padding:14px;background:linear-gradient(110deg,#7646db,#6642c3)}
+.history{border-top:1px solid var(--line);margin-top:24px;color:var(--muted)}
+.history h4{margin:16px 0 10px}
+#orders,#events{overflow:auto;max-height:336px}
+#orders button{display:grid;grid-template-columns:1fr auto;align-items:center;background:#10101b;text-align:left;width:100%;margin:6px 0;padding:10px 12px;gap:5px}
+#orders button.active{border-color:#9a75f7;background:#201835}
+#orders code{grid-column:1/-1;color:#b3adc5;font-size:12px}
+#blank{padding:clamp(48px,10vw,140px) 8px;text-align:center}
+#blank svg{color:#b08df8;margin-bottom:20px}
+.qrbox{text-align:center;margin:20px 0 6px}
+#qr{background:#fff;border-radius:12px;max-width:100%;height:auto;image-rendering:pixelated}
+#total{font-size:28px;font-weight:600;letter-spacing:-.8px}
+#receiver,#expires{text-align:center;color:#beb7d1;font-size:13px}
+.refline{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.refline code{font-size:14px;overflow-wrap:anywhere;min-width:0}
+.refline button{padding:5px 10px;min-height:32px}
+#pending{justify-content:center;margin-top:14px}
+#explain{font-size:14px}
+#events{margin-top:15px}
+#events>div{border-top:1px solid var(--line);padding:11px 0;font-size:14px}
+#events small{font-size:12px;margin:0 0 3px;color:#baa3eb}
+#credits{margin-top:15px}
+#response{padding:18px;background:#090810;border:1px solid #302741;border-radius:14px;max-height:440px;color:#d8c9ff;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;font:13px/1.6 monospace}
+.panel .buttons{gap:9px}
+#accountLine{overflow-wrap:anywhere}
+@media(max-width:800px){
+.signal,.tools{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.signal>div{padding:10px 12px}.signal span{font-size:12px}.signal b{font-size:16px}
+.tools button{padding:9px 4px;font-size:13px}.desk{margin:22px 0 12px}
+.desk h2{font-size:30px}.tools{margin-bottom:14px}
+#payments .grid,#inbox .grid{grid-template-columns:1fr}
+#orders{max-height:176px}#response{font-size:12px}
+.refline{padding:9px}.refline code{font-size:12px}
+}

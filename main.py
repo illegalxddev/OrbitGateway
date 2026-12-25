@@ -10,7 +10,8 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Security
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
+import payment_qr
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -40,7 +41,7 @@ async def lifespan(app):
                     await task
 
 
-app = FastAPI(title="OrbitGateway", version="0.0.1-beta", lifespan=lifespan, redoc_url=None,
+app = FastAPI(title="OrbitGateway", version="0.0.2-beta", lifespan=lifespan, redoc_url=None,
               description="Private beta · Login on the website or authorize with a dashboard bearer key.")
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 auth = HTTPBearer(auto_error=False)
@@ -97,7 +98,7 @@ def site():
 
 @app.get("/health")
 def health():
-    return {"version":"0.0.1-beta", "ok":bool(db.one("SELECT 1")),
+    return {"version":"0.0.2-beta", "ok":bool(db.one("SELECT 1")),
             "oauth_configured":g.READY, "poll_seconds":g.INTERVAL}
 
 
@@ -187,9 +188,9 @@ def logout(request: Request, user: Owner):
 
 
 @app.get("/api/v1/gmail/status")
-def status(user: User):
+async def status(user: User):
     s = g.status(user["uid"]).copy()
-    s.update(email=user["email"], connected=bool(user["token"]), upi=user["upi"],
+    s.update(server_time=db.now(), email=user["email"], connected=bool(user["token"]), upi=user["upi"],
              provider=user["provider"], api_tail=user["api_tail"], poll_seconds=g.INTERVAL)
     return s
 
@@ -213,6 +214,26 @@ async def test_gmail(request: Request, user: Owner):
             g.ACCESS.pop(uid,None)
             raise HTTPException(502,"Gmail read test failed. Check access or reconnect")
     return {"read":True,"checked":db.now()}
+
+
+@app.post("/api/v1/gmail/scan")
+async def manual_scan(request: Request, user: Owner):
+    """Dashboard only. Recheck recent bank messages using the normal verification rules."""
+    uid = user["uid"]
+    async with g.lock(uid):
+        fresh = db.one("SELECT * FROM users WHERE uid=?", uid)
+        if not fresh or not fresh["token"] or not g.READY:
+            raise HTTPException(409, "Connect Gmail first")
+        state = g.status(uid)
+        if max(state["retry_at"], state["last_scan"]+15000) > db.now():
+            raise HTTPException(429, "Wait for the scan cooldown or Gmail retry")
+        state["last_scan"] = db.now()
+        try:
+            return await asyncio.wait_for(g.rescan(request.app.state.http, fresh), timeout=24)
+        except (httpx.HTTPError, g.InvalidToken, KeyError, ValueError, asyncio.TimeoutError):
+            g.ACCESS.pop(uid, None)
+            g.event(uid, "SCAN_ERROR", source="manual")
+            raise HTTPException(502, "Scan interrupted. Check Gmail access and try again later")
 
 
 @app.post("/api/v1/gmail/disconnect")
@@ -304,6 +325,27 @@ def lookup(user, ref, cancel=False):
         return db.public_order(dict(row))
 
 
+@app.get("/api/v1/payments")
+def recent_orders(user: User, limit: int = 12):
+    """Recent orders for this account. Select one to reopen its pending QR."""
+    with db.connect() as c:
+        # Avoid acquiring a write lock during every dashboard refresh.
+        rows = c.execute("""SELECT * FROM orders WHERE uid=? ORDER BY created DESC, rowid DESC
+                            LIMIT ?""", (user["uid"], max(1, min(50, limit))))
+        return [db.public_order(dict(row)) for row in rows]
+
+
+@app.get("/api/v1/payments/{ref}/qr.png", response_class=Response,
+         responses={200: {"content": {"image/png": {}}}})
+def qr_image(ref: str, user: User):
+    """Payment QR generated only from the owner's saved, active order."""
+    order = lookup(user, ref)
+    if order["status"] != "PENDING":
+        raise HTTPException(409, "Order no longer pending")
+    return Response(payment_qr.png(order["upi_uri"]), media_type="image/png",
+                    headers={"Content-Disposition": 'inline; filename="'+order["id"]+'.png"'})
+
+
 @app.get("/api/v1/payments/{ref}")
 def check(ref: str, user: User):
     return lookup(user,ref)
@@ -323,9 +365,22 @@ def verify(ref: str, body: Evidence, user: User):
     """Compare supplied transaction ID to ingested evidence. Never force a payment through."""
     order = lookup(user,ref)
     tx = body.transaction_id.upper()
-    row = db.one("""SELECT result,matched FROM credits WHERE uid=? AND tx=? AND
-                 received BETWEEN ? AND ? AND (note IS NULL OR note=?) AND paise=?
-                 ORDER BY matched IS NOT NULL DESC LIMIT 1""",
-                 user["uid"],tx,order["created"],order["expires"],ref,int(order["amount"].replace(".","")))
-    return {"order":order,"verified":bool(row and row["matched"]==ref and order["status"]=="PAID"),
-            "evidence":row["result"] if row else "NO_MATCH"}
+    row = db.one("""SELECT result,matched,paise,note,received,provider FROM credits
+                    WHERE uid=? AND tx=? ORDER BY matched IS NOT NULL DESC LIMIT 1""",
+                 user["uid"], tx)
+    verified = bool(row and row["matched"] == ref and order["status"] == "PAID")
+    if not row:
+        reason = "NO_MATCH"
+    elif verified:
+        reason = "MATCHED"
+    elif row["matched"] or (row["note"] and row["note"] != ref):
+        reason = "DIFFERENT_ORDER"
+    elif not order["created"] <= row["received"] < order["expires"]:
+        reason = "OUT_OF_WINDOW"
+    elif row["paise"] != int(order["amount"].replace(".", "")):
+        reason = "AMOUNT_MISMATCH"
+    elif order["provider"] not in ("Auto", row["provider"]):
+        reason = "FILTERED"
+    else:
+        reason = "MANUAL_REVIEW"
+    return {"order": order, "verified": verified, "evidence": reason}

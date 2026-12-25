@@ -239,3 +239,99 @@ class Integration(unittest.TestCase):
         self.assertTrue(self.client.post("/api/v1/gmail/disconnect").json()["google_revoked"])
         self.assertEqual(self.read(),"CANCELLED")
         self.assertIsNone(db.one("SELECT token FROM users")["token"])
+
+    def test_qr_and_list(self):
+        ref = self.order("1.05")
+        items = self.client.get("/api/v1/payments").json()
+        self.assertEqual(items[0]["id"],ref)
+        self.assertEqual(items[0]["amount"],"1.05")
+        self.assertEqual(items[0]["upi"],"demo@upi")
+        qr = self.client.get(items[0]["qr_url"])
+        self.assertEqual(qr.headers["content-type"],"image/png")
+        self.assertEqual(qr.headers["cache-control"],"no-store")
+        self.assertTrue(qr.content.startswith(b"\x89PNG\r\n\x1a\n"))
+        from payment_qr import png
+        self.assertEqual(qr.content,png(items[0]["upi_uri"]))
+        with self.assertRaises(ValueError):
+            png("not-a-payment")
+        self.client.post("/api/v1/payments/"+ref+"/cancel")
+        self.assertEqual(self.client.get(items[0]["qr_url"]).status_code,409)
+        self.assertNotIn("qr_url",self.client.get("/api/v1/payments").json()[0])
+
+    def test_expired_qr(self):
+        ref = self.order()
+        with db.connect() as c:
+            c.execute("UPDATE orders SET expires=1")
+        self.assertEqual(self.client.get("/api/v1/payments").json()[0]["status"],"EXPIRED")
+        self.assertEqual(self.client.get("/api/v1/payments/"+ref+"/qr.png").status_code,409)
+
+    def test_account_boundary(self):
+        ref=self.order()
+        asyncio.run(g.poll(self.http,"u1"))
+        self.assertEqual(self.client.get("/api/v1/payments/"+ref+"/qr.png").status_code,409)
+        self.email="two@example.org"
+        self.login()
+        self.assertEqual(self.client.get("/api/v1/payments").json(),[])
+        self.assertEqual(self.client.get("/api/v1/payments/"+ref+"/qr.png").status_code,404)
+        self.assertEqual(self.client.get("/api/v1/gmail/status").json()["events"],[])
+
+    def test_scan_and_replay(self):
+        self.order()
+        original = self.reply
+        def reply(req):
+            if req.url.path.endswith("/messages"):
+                self.assertEqual(req.url.params["maxResults"],"10")
+                self.assertIn("from:no-reply@famapp.in",req.url.params["q"])
+                return httpx.Response(200,json={"messages":[{"id":"m"}]})
+            return original(req)
+        other = httpx.AsyncClient(transport=httpx.MockTransport(reply),trust_env=False)
+        self.addCleanup(lambda:asyncio.run(other.aclose()))
+        main.app.state.http=other
+        result=self.client.post("/api/v1/gmail/scan")
+        self.assertEqual(result.json()["results"],{"MATCHED":1})
+        self.assertEqual(self.read(),"PAID")
+        self.assertEqual(db.one("SELECT cursor FROM users")["cursor"],"11")
+        self.assertEqual(self.client.post("/api/v1/gmail/scan").status_code,429)
+        asyncio.run(g.poll(self.http,"u1"))
+        stats=self.client.get("/api/v1/gmail/status").json()
+        self.assertEqual(stats["checks"],1)
+        self.assertEqual(stats["messages"],2)
+        self.assertEqual(stats["events"][0]["code"],"DUPLICATE")
+        self.assertEqual(stats["events"][1]["source"],"manual")
+        self.assertEqual(stats["last_mail"]["provider"],"FamApp")
+        self.assertNotIn("Transaction ID",str(stats))
+        self.assertNotIn("synthetic-token",str(stats))
+        self.assertEqual(len(self.client.get("/api/v1/transactions").json()),1)
+
+    def test_empty_scan_and_origin(self):
+        self.assertEqual(self.client.post("/api/v1/gmail/scan",headers={"Origin":"https://example.org"}).status_code,403)
+        self.assertEqual(self.client.post("/api/v1/gmail/scan").json()["checked"],0)
+        self.assertEqual(g.status("u1")["last_event"],"SCAN_EMPTY")
+        self.client.post("/api/v1/gmail/disconnect")
+        self.assertEqual(self.client.post("/api/v1/gmail/scan").status_code,409)
+
+    def test_rejection_details(self):
+        fake=mail()
+        fake["payload"]["headers"][1]["value"]="mx.google.com; dkim=fail"
+        mock=httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200,json=fake)),trust_env=False)
+        self.addCleanup(lambda:asyncio.run(mock.aclose()))
+        asyncio.run(g.inspect_message(mock,"test",self.user,"m"))
+        self.assertEqual(g.status("u1")["last_event"],"AUTH_REJECTED")
+        for _ in range(50):
+            g.event("u1","FILTERED")
+        self.assertEqual(len(g.status("u1")["events"]),30)
+        self.assertEqual(self.client.get("/api/v1/transactions").json(),[])
+
+    def test_evidence_reason_and_no_override(self):
+        self.order("100")
+        a=replace(alerts.read_alert(mail()),note=self.ref)
+        db.record(self.user,"m1",db.now(),a)
+        url="/api/v1/payments/"+self.ref+"/verify"
+        res=self.client.post(url,json={"transaction_id":a.tx}).json()
+        self.assertFalse(res["verified"])
+        self.assertEqual(res["evidence"],"AMOUNT_MISMATCH")
+        self.assertEqual(self.read(),"PENDING")
+        self.order("240")
+        res=self.client.post("/api/v1/payments/"+self.ref+"/verify",json={"transaction_id":a.tx}).json()
+        self.assertEqual(res["evidence"],"DIFFERENT_ORDER")
+        self.assertEqual(self.read(),"PENDING")

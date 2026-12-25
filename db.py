@@ -51,6 +51,7 @@ def init():
           payer TEXT, note TEXT, received INTEGER, result TEXT, matched TEXT UNIQUE,
           PRIMARY KEY(uid,message), UNIQUE(uid,provider,tx));
         CREATE INDEX IF NOT EXISTS recent ON credits(uid,received DESC);
+        CREATE INDEX IF NOT EXISTS order_history ON orders(uid,created DESC);
         CREATE INDEX IF NOT EXISTS pending ON orders(uid,status,expires);
         """)
 
@@ -94,8 +95,11 @@ def public_order(row):
     amount = f"{row['paise']//100}.{row['paise']%100:02}"
     ref = row["id"]
     data = {k: row[k] for k in ("id", "status", "created", "expires", "tx")}
-    data.update(amount=amount, currency="INR", note=ref)
-    if row["status"] == "PENDING":
+    data.update(amount=amount, currency="INR", note=ref, provider=row["provider"], upi=row["upi"])
+    if data["status"] == "PENDING" and row["expires"] <= now():
+        data["status"] = "EXPIRED"
+    if data["status"] == "PENDING":
+        data["qr_url"] = "/api/v1/payments/"+ref+"/qr.png"
         data["upi_uri"] = "upi://pay?" + urlencode(dict(
             pa=row["upi"], am=amount, cu="INR", tn=ref, tr=ref))
     return data
