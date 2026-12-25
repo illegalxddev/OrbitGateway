@@ -1,0 +1,19 @@
+orbitgateway.xyz {
+    request_body {
+        max_size 64KB
+    }
+    reverse_proxy 127.0.0.1:19000
+}
+
+api.orbitgateway.xyz {
+    @api path /api/v1/* /docs /docs/* /openapi.json /health
+    handle @api {
+        request_body {
+            max_size 64KB
+        }
+        reverse_proxy 127.0.0.1:19000
+    }
+    handle {
+        redir https://orbitgateway.xyz/ 302
+    }
+}

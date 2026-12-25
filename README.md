@@ -1,1 +1,112 @@
-# OrbitGateway
+# OrbitGateway · v0.0.1 Beta
+
+Self-hosted UPI credit email monitor and payment matching API. Built for a small, private pilot on one CPU and 1 GB RAM. Python 3.10+, FastAPI, SQLite WAL, one Uvicorn process. The three-page sample website is a connection console with no checkout.
+
+**Test software.** A match means a supported email satisfied the configured rules. It cannot establish bank settlement, UPI ID ownership or a credit to a particular UPI handle. Do not automate fulfilment or release funds from this signal. Confirm important transactions in the bank app. No Google verification, provider endorsement or live bank testing is claimed.
+
+## Try it locally
+
+Run from the directory containing this file. The site and API docs work without secrets. Sign-in requires the Google setup below.
+
+~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m unittest discover -s tests -v
+python -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-access-log
+~~~
+
+Open http://localhost:8000 and http://localhost:8000/docs. For local sign-in copy .env.example to .env, use BASE_URL=http://localhost:8000 and GOOGLE_REDIRECT_URI=http://localhost:8000/auth/google/callback, then register the same callback in Google. Generate ENCRYPTION_KEY locally with:
+
+~~~bash
+python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
+~~~
+
+## Oracle VPS · Ubuntu 22.04 or 24.04
+
+1. Point DNS A records for orbitgateway.xyz and api.orbitgateway.xyz to the server. Only set AAAA if IPv6 is routed. Allow TCP 80 and 443 in Oracle and the OS firewall. Limit SSH to your admin source and keep 19000 private.
+2. Extract the ZIP or clone this repository. Review install.sh. It installs Python dependencies, copies the app to /opt/orbitgateway, creates an unprivileged systemd service, runs offline tests and creates a private environment file with a generated encryption key. It leaves DNS, firewall and proxy configuration to you. Back up existing installations before upgrading.
+3. Run the commands below. On a small machine avoid running other memory-heavy services. The service is capped at 450 MB. This is a limit, not a measured footprint.
+
+~~~bash
+git clone https://github.com/illegalxddev/OrbitGateway.git
+cd OrbitGateway
+sudo bash install.sh
+sudoedit /etc/orbitgateway.env
+sudo systemctl restart orbitgateway
+curl -fsS http://127.0.0.1:19000/health
+~~~
+
+### Google setup
+
+1. In [Google Cloud](https://console.cloud.google.com/), enable the Gmail API. Configure Google Auth Platform branding and audience. Use Testing for an external pilot. Add each test account under Audience and request openid, email and https://www.googleapis.com/auth/gmail.readonly under Data Access.
+2. Create an OAuth client of type **Web application**. Add exactly **https://orbitgateway.xyz/auth/google/callback** to authorized redirect URIs. Use the website host for login. The API host is for bearer-key clients.
+3. Put GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and ALLOWED_EMAILS (comma-separated Google account addresses, no spaces) into /etc/orbitgateway.env. Never send secrets in chat, screenshots, issue reports or commits. Keep the generated key. Restart after edits. An empty allowlist disables new logins. Everyone uses the operator's OAuth app and grants their own Gmail access.
+4. Google sign-in, Gmail permission, a passing read test and Google app verification are separate. The website reports the first three only. The read-only scope allows reading all email and is restricted. Before wider distribution review [Google's scope rules](https://developers.google.com/workspace/gmail/api/auth/scopes), [user data policy](https://developers.google.com/terms/api-services-user-data-policy) and potential assessment requirements. Test refresh tokens can expire. Reconnect if prompted.
+
+### HTTPS
+
+Use [Caddy 2](https://caddyserver.com/docs/install#debian-ubuntu-raspbian). On a new server with Caddy installed, the following adds both domains without replacing existing sites. Check for duplicate host definitions and existing imports first. If you already have a proxy, adapt deploy/Caddyfile instead. Avoid logging query strings, OAuth codes, authorization headers, cookies and message bodies.
+
+~~~bash
+sudo install -m 644 deploy/Caddyfile /etc/caddy/orbitgateway.conf
+sudo cp -n /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-orbit
+grep -qxF 'import /etc/caddy/orbitgateway.conf' /etc/caddy/Caddyfile || printf '\nimport /etc/caddy/orbitgateway.conf\n' | sudo tee -a /etc/caddy/Caddyfile
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+curl -fsS https://api.orbitgateway.xyz/health
+~~~
+
+If validation fails, remove the new import before reloading. Disable caching on both hosts if using an additional CDN. Use HTTPS to the origin.
+
+## Test the connection
+
+- **Home** → Continue with Google. Grant read-only access using an allowed test account.
+- **Dashboard** → Test Gmail read. The test requests the mailbox profile and a minimal message-list response. Save your own UPI ID and choose Auto, FamApp or Kotak811. Saving validates syntax only. Changing the ID or provider cancels pending orders. Create a key and store it securely. Rotation invalidates the old key.
+- **Transactions** shows the latest 50 supported alerts and their match state. Search or filter those rows. Only new alerts from first connection are monitored. No old alerts are imported on first login.
+- The worker targets one incremental history check per second per connected inbox. It skips overlapping cycles and backs off on errors. The UI refreshes every two seconds while visible. Sync duration measures an API cycle, not transfer time. Bank delivery, Google quotas and retries can add delays. A stale Gmail cursor triggers a recovery search covering up to the preceding 24 hours. Check older gaps manually. See [Gmail sync](https://developers.google.com/workspace/gmail/api/guides/sync) and [quota limits](https://developers.google.com/workspace/gmail/api/reference/quota).
+- A signed-in session lasts 12 hours. Sign out leaves background sync running. Disconnect stops sync, removes the stored token, attempts Google revocation, revokes the key and cancels pending orders. Confirm revocation in [Google Account](https://myaccount.google.com/connections) if the remote call fails.
+
+## API
+
+Open /docs for schemas. Use your dashboard API key in the Authorize dialog on api.orbitgateway.xyz. Browser-only configuration and Gmail test endpoints require the signed-in website session and matching Origin. Never embed keys in frontend code.
+
+~~~bash
+read -rs -p 'Orbit key: ' ORBIT_KEY
+API=https://api.orbitgateway.xyz/api/v1
+curl -fsS "$API/gmail/status" -H "Authorization: Bearer $ORBIT_KEY"
+curl -fsS "$API/payments" -H "Authorization: Bearer $ORBIT_KEY" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: invoice-001' \
+  -d '{"amount":"100.00"}'
+# Replace the value with the returned id, preserving case.
+REF=ORBITPAY-aB72xK91mPq4
+curl -fsS "$API/payments/$REF" -H "Authorization: Bearer $ORBIT_KEY"
+curl -fsS "$API/transactions" -H "Authorization: Bearer $ORBIT_KEY"
+unset ORBIT_KEY
+~~~
+
+Amounts are decimal INR strings with up to two decimal places. The returned UPI URI carries the original amount and a random case-sensitive ORBITPAY- reference with 12 alphanumeric characters. Orders expire after six hours. Timestamps are Unix milliseconds. Transactions use integer paise. Use a fresh idempotency key for each distinct order.
+
+- POST /api/v1/payments/{ref}/cancel cancels a pending order.
+- POST /api/v1/payments/{ref}/verify with {"transaction_id":"EXAMPLE123456"} compares existing inbox evidence. It cannot force a status change.
+- GET /api/v1/transactions?limit=100 returns up to 200 alerts, scoped to the authenticated mailbox.
+- GET /health is public. oauth_configured reports configuration presence, not successful login.
+
+### What counts as a match?
+
+The worker filters for no-reply@famapp.in and no-reply@kotak.com. It requires one Gmail Authentication-Results verdict with SPF, aligned DKIM and DMARC passes, excludes spam, trash, drafts and sent mail, and applies provider-specific credit templates. It uses Gmail's verdict rather than independently validating message signatures. Forwarded or unfamiliar templates can be skipped. Added providers need new tests and sender checks.
+
+A supported credit needs a transaction ID or RRN. A matching labelled payment note after the transaction ID, exact amount, mailbox, provider and active time window are required for PAID. Missing notes, unknown references and late arrivals stay in review. An incorrect amount produces AMOUNT_MISMATCH. The original order stays pending until a valid match, cancellation or expiry. A repeated message ID or provider transaction ID cannot settle another order. The sample email layouts do not show a payment note. Expect MANUAL_REVIEW unless a provider includes one. Never equate a sender name, amount or customer-entered ID with proof of payment.
+
+### Operations and privacy
+
+- Run a single process. Use sudo systemctl status orbitgateway and sudo journalctl -u orbitgateway -n 50 for diagnostics. Share only sanitized output. Keep the allowlist small. Set reverse-proxy rate limits appropriate to your deployment before expanding access.
+- The server reads metadata on new messages and fetches bodies of supported candidates. No raw email bodies are persisted or sent to an AI provider. Account email, UPI ID, payer name, amount, transaction IDs and matched references are stored in SQLite until removed by the operator. API keys and session IDs are hashed. Refresh tokens use Fernet. Protect storage and limit access to the operator.
+- For a consistent backup stop the service, copy /var/lib/orbitgateway securely, separately safeguard /etc/orbitgateway.env, and restart. Test restores in isolation. For data deletion disconnect first, then remove that account's rows in credits, orders, sessions and users in a single SQLite transaction, and enforce your backup retention policy.
+- If OAuth fails, compare the callback exactly, check the allowlist and Google test users, confirm Gmail API access, then reconnect. Check the worker event for template or authentication rejections. Never lower sender checks to make a sample pass.
+
+## Source
+
+Original implementation. [FamApp Gateway](https://github.com/UmangSattawan/famapp-gateway) was reviewed as a reference for order notes and transaction matching. This project uses Gmail OAuth and does not use IMAP app passwords, amount-only matching, automatic paise adjustments, Android forwarding or third-party AI parsing. No association with Google, FamApp or Kotak.
+
+Licensed under AGPL-3.0-only. Keep a source link to the running version available to network users, including when deploying a modified build. See LICENSE.

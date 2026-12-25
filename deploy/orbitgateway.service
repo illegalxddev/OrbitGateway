@@ -1,0 +1,27 @@
+[Unit]
+Description=OrbitGateway private beta
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=orbitgateway
+Group=orbitgateway
+WorkingDirectory=/opt/orbitgateway
+EnvironmentFile=/etc/orbitgateway.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/orbitgateway/.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 19000 --workers 1 --no-access-log --limit-concurrency 48
+Restart=on-failure
+RestartSec=5
+StateDirectory=orbitgateway
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+MemoryMax=450M
+
+[Install]
+WantedBy=multi-user.target

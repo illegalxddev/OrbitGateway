@@ -1,0 +1,241 @@
+"""Synthetic messages and a local HTTP transport only. Never connects to Google."""
+import asyncio
+import base64
+import tempfile
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+from urllib.parse import urlsplit, parse_qs
+
+import httpx
+from fastapi.testclient import TestClient
+from cryptography.fernet import Fernet
+
+import alerts
+import db
+import main
+import gmail as g
+
+FAM = "You have successfully received ₹240.0 from Example Transaction ID : FMPID123456789 Date : Today Updated Balance : ₹999.00"
+KOTAK = "You've received a UPI Credit in your Kotak A/c (XX0000). Amount: ₹1,23,456.00 Sender: Example UPI Reference Number (RRN): 123456789012"
+EMAIL = "demo@example.org"
+
+
+def mail(body=FAM, domain="famapp.in", mime="text/plain"):
+    auth = (f"mx.google.com; dkim=pass header.i=@{domain} header.s=s1; "
+            f"spf=pass smtp.mailfrom=demo@{domain}; dmarc=pass header.from={domain}")
+    return {"internalDate":str(db.now()),"labelIds":["INBOX"],"payload":{
+        "headers":[{"name":"From","value":f"Example <no-reply@{domain}>"},
+                   {"name":"Authentication-Results","value":auth}],
+        "mimeType":mime,"body":{"data":base64.urlsafe_b64encode(body.encode()).decode()}}}
+
+
+class Templates(unittest.TestCase):
+    def test_kotak(self):
+        a = alerts.read_alert(mail("<b>"+KOTAK+"</b>", "kotak.com","text/html"))
+        self.assertEqual((a.paise,a.tx,a.payer), (12345600,"123456789012","Example"))
+
+    def test_fam(self):
+        a = alerts.read_alert(mail())
+        self.assertEqual((a.paise,a.payer,a.note), (24000,"Example",None))
+
+    def test_debit(self):
+        for suffix in (" debited"," failed"," reversal"," pending"):
+            self.assertIsNone(alerts.read_alert(mail(FAM+suffix)))
+
+    def test_reject_sender(self):
+        self.assertIsNone(alerts.read_alert(mail(domain="famapp.in.example.net")))
+        self.assertIsNone(alerts.read_alert(mail(domain="kotak.com")))
+
+    def test_spam(self):
+        m = mail()
+        m["labelIds"]=["SPAM"]
+        self.assertIsNone(alerts.read_alert(m))
+
+    def test_verdict(self):
+        for bad in ("spf=pass","dkim=pass","dmarc=pass","mx.google.com","@famapp.in","header.from=famapp.in"):
+            m = mail()
+            h = m["payload"]["headers"][1]
+            h["value"]=h["value"].replace(bad,"invalid")
+            self.assertIsNone(alerts.read_alert(m),bad)
+
+    def test_duplicate_verdict(self):
+        m = mail()
+        m["payload"]["headers"].append(m["payload"]["headers"][1])
+        self.assertIsNone(alerts.read_alert(m))
+
+    def test_not_a_note(self):
+        for suffix in (" ORBITPAY-Abc456789012"," Note: ORBITPAY-Abc4567890123",
+                       " Note: ORBITPAY-Abc456789012 Note: ORBITPAY-123456789012"):
+            self.assertIsNone(alerts.read_alert(mail(FAM+suffix)).note)
+
+    def test_reference_in_sender_name(self):
+        body=FAM.replace("Example","Example Note: ORBITPAY-Abc456789012")
+        self.assertIsNone(alerts.read_alert(mail(body)).note)
+
+    def test_multiple_credits(self):
+        self.assertIsNone(alerts.read_alert(mail(FAM+" "+FAM)))
+
+
+class Integration(unittest.TestCase):
+    def keep(self, ctx):
+        value = ctx.__enter__()
+        self.addCleanup(ctx.__exit__, None, None, None)
+        return value
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.keep(patch.object(db,"DB",t.name+"/db"))
+        self.keep(patch.multiple(g,ALLOW={EMAIL,"two@example.org"},READY=False,BOX=Fernet(Fernet.generate_key()),
+                                         ACCESS={},STATUS={},LOCKS={}))
+        self.client = self.keep(TestClient(main.app,base_url=g.BASE,follow_redirects=False))
+        self.client.headers["Origin"]=g.BASE
+        self.keep(patch.object(g,"READY",True))
+        self.ref = None
+        self.responses = []
+        self.http = httpx.AsyncClient(transport=httpx.MockTransport(self.reply),trust_env=False)
+        self.addCleanup(lambda:asyncio.run(self.http.aclose()))
+        main.app.state.http = self.http
+        self.email=EMAIL
+        self.login()
+        self.client.put("/api/v1/config",json={"upi":"demo@upi"})
+        self.user = db.one("SELECT * FROM users WHERE uid='u1'")
+
+    def reply(self,req):
+        url=req.url
+        path=url.path
+        if path.endswith("/token"):
+            return httpx.Response(200,json={"access_token":"temp","expires_in":3600,
+                                            "refresh_token":"synthetic-token","scope":g.SCOPE})
+        if path.endswith("/userinfo"):
+            return httpx.Response(200,json={"email":self.email,"email_verified":True,
+                                             "sub":"u1" if self.email==EMAIL else "u2"})
+        if path.endswith("/profile"):
+            return httpx.Response(200,json={"emailAddress":self.email,"historyId":"11"})
+        if path.endswith("/history"):
+            if self.responses:
+                return self.responses.pop(0)
+            return httpx.Response(200,json={"historyId":"12","history":[{"messagesAdded":[{"message":{"id":"m"}}]}]})
+        if path.endswith("/messages/m"):
+            return httpx.Response(200,json=mail(FAM+" Note: "+str(self.ref)))
+        if path.endswith("/messages"):
+            return httpx.Response(200,json={"messages":[]})
+        if path.endswith("/revoke"):
+            return httpx.Response(200)
+        raise AssertionError(url)
+
+    def login(self):
+        r = self.client.get("/auth/google")
+        q = parse_qs(urlsplit(r.headers["location"]).query)
+        self.assertEqual(q["code_challenge_method"],["S256"])
+        r = self.client.get("/auth/google/callback",params={"state":q["state"][0],"code":"fake"})
+        self.assertEqual(r.headers["location"],"/dashboard")
+
+    def order(self, amount="240.00", **opts):
+        r = self.client.post("/api/v1/payments",json={"amount":amount},**opts)
+        self.assertEqual(r.status_code,200,r.text)
+        self.ref=r.json()["id"]
+        self.assertRegex(self.ref,r"^ORBITPAY-[A-Za-z0-9]{12}$")
+        self.assertIn("tn="+self.ref,r.json()["upi_uri"])
+        return self.ref
+
+    def read(self):
+        return self.client.get("/api/v1/payments/"+self.ref).json()["status"]
+
+    def test_oauth(self):
+        self.assertNotIn(b"synthetic-token",self.user["token"])
+        self.assertTrue(self.client.post("/api/v1/gmail/test").json()["read"])
+        self.assertIn("state",self.client.get("/auth/google/callback?state=x&code=no").headers["location"])
+
+    def test_pages(self):
+        for path in ["/","/dashboard","/transactions","/assets/app.js","/assets/style.css","/docs","/openapi.json"]:
+            self.assertEqual(self.client.get(path).status_code,200,path)
+        self.assertEqual(self.client.get("/.env").status_code,404)
+
+    def test_full_poll(self):
+        self.order()
+        asyncio.run(g.poll(self.http,"u1"))
+        self.assertEqual(g.status("u1")["last_event"],"MATCHED")
+        self.assertEqual(self.read(),"PAID")
+        self.assertEqual(db.one("SELECT cursor FROM users WHERE uid='u1'")["cursor"],"12")
+        r=self.client.post("/api/v1/payments/"+self.ref+"/verify",json={"transaction_id":"FMPID123456789"})
+        self.assertTrue(r.json()["verified"])
+        self.assertEqual(len(self.client.get("/api/v1/transactions").json()),1)
+
+    def test_missing_note(self):
+        self.order()
+        a=alerts.read_alert(mail())
+        self.assertEqual(db.record(self.user,"m1",db.now(),a),"MANUAL_REVIEW")
+        self.assertEqual(self.read(),"PENDING")
+        self.assertFalse(self.client.post("/api/v1/payments/"+self.ref+"/verify",json={"transaction_id":a.tx}).json()["verified"])
+
+    def test_wrong_and_duplicate(self):
+        self.order("200")
+        a=replace(alerts.read_alert(mail()),note=self.ref)
+        self.assertEqual(db.record(self.user,"m1",db.now(),a),"AMOUNT_MISMATCH")
+        self.assertEqual(db.record(self.user,"m2",db.now(),replace(a,paise=20000)),"DUPLICATE")
+        self.assertEqual(self.read(),"PENDING")
+
+    def test_cancel(self):
+        self.order()
+        self.client.post("/api/v1/payments/"+self.ref+"/cancel")
+        asyncio.run(g.poll(self.http,"u1"))
+        self.assertEqual(self.read(),"CANCELLED")
+
+    def test_expired(self):
+        self.order()
+        with db.connect() as c:
+            c.execute("UPDATE orders SET expires=1")
+        asyncio.run(g.poll(self.http,"u1"))
+        self.assertEqual(self.read(),"EXPIRED")
+
+    def test_rate_limited(self):
+        self.responses.append(httpx.Response(429))
+        asyncio.run(g.poll(self.http,"u1"))
+        self.assertGreater(g.status("u1")["retry_at"],db.now())
+        self.assertEqual(db.one("SELECT cursor FROM users")["cursor"],"11")
+
+    def test_cursor_reset(self):
+        self.responses.append(httpx.Response(404))
+        asyncio.run(g.poll(self.http,"u1"))
+        self.assertEqual(g.status("u1")["last_event"],"RECOVERING_24H")
+
+    def test_idempotency(self):
+        h={"Idempotency-Key":"invoice-1"}
+        self.assertEqual(self.order(headers=h),self.order(headers=h))
+        self.assertEqual(self.client.post("/api/v1/payments",headers=h,json={"amount":"1"}).status_code,409)
+
+    def test_user_settings_change(self):
+        self.order()
+        self.client.put("/api/v1/config",json={"upi":"new@upi","provider":"FamApp"})
+        self.assertEqual(self.read(),"CANCELLED")
+        with self.assertRaises(ValueError):
+            db.create_order(self.user,100,None)
+
+    def test_key_rotation(self):
+        key=self.client.post("/api/v1/key").json()["key"]
+        h={"Authorization":"Bearer "+key}
+        self.order(headers=h)
+        self.client.post("/api/v1/key")
+        self.assertEqual(self.client.get("/api/v1/transactions",headers=h).status_code,401)
+
+    def test_isolation(self):
+        self.order()
+        self.email="two@example.org"
+        self.login()
+        self.assertEqual(self.client.get("/api/v1/payments/"+self.ref).status_code,404)
+        self.assertEqual(self.client.get("/api/v1/gmail/status").json()["upi"],"")
+
+    def test_validation(self):
+        self.assertEqual(self.client.post("/api/v1/key",headers={"Origin":"https://example.org"}).status_code,403)
+        for amount in ("0","1.005","-1","1e3","NaN"):
+            self.assertEqual(self.client.post("/api/v1/payments",json={"amount":amount}).status_code,422)
+        self.client.post("/auth/logout")
+        self.assertEqual(self.client.get("/api/v1/transactions").status_code,401)
+
+    def test_disconnect(self):
+        self.order()
+        self.assertTrue(self.client.post("/api/v1/gmail/disconnect").json()["google_revoked"])
+        self.assertEqual(self.read(),"CANCELLED")
+        self.assertIsNone(db.one("SELECT token FROM users")["token"])
