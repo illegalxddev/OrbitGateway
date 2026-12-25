@@ -41,7 +41,7 @@ async def lifespan(app):
                     await task
 
 
-app = FastAPI(title="OrbitGateway", version="0.0.4-beta", lifespan=lifespan, redoc_url=None,
+app = FastAPI(title="OrbitGateway", version="0.0.5-beta", lifespan=lifespan, redoc_url=None,
               description="Private beta · Login on the website or authorize with a dashboard bearer key.")
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 auth = HTTPBearer(auto_error=False)
@@ -98,7 +98,7 @@ def site():
 
 @app.get("/health")
 def health():
-    return {"version":"0.0.4-beta", "ok":bool(db.one("SELECT 1")),
+    return {"version":"0.0.5-beta", "ok":bool(db.one("SELECT 1")),
             "oauth_configured":g.READY, "poll_seconds":g.INTERVAL}
 
 
@@ -190,6 +190,7 @@ def logout(request: Request, user: Owner):
 @app.get("/api/v1/gmail/status")
 async def status(user: User):
     s = g.status(user["uid"]).copy()
+    s["exact_amount"] = bool(db.one("SELECT 1 FROM amount_mode WHERE uid=?",user["uid"]))
     s.update(server_time=db.now(), email=user["email"], connected=bool(user["token"]), upi=user["upi"],
              provider=user["provider"], api_tail=user["api_tail"], poll_seconds=g.INTERVAL)
     return s
@@ -244,6 +245,8 @@ async def disconnect(request: Request, user: Owner):
             c.execute("""UPDATE users SET token=NULL,cursor=NULL,since=NULL,generation=NULL,
                       api_hash=NULL,api_tail=NULL WHERE uid=?""",(uid,))
             c.execute("UPDATE orders SET status='CANCELLED' WHERE uid=? AND status='PENDING'",(uid,))
+            c.execute("DELETE FROM amount_mode WHERE uid=?", (uid,))
+            c.execute("DELETE FROM amount_checks WHERE uid=?", (uid,))
         g.ACCESS.pop(uid,None)
         g.STATUS.pop(uid,None)
         revoked = False
@@ -260,13 +263,25 @@ async def disconnect(request: Request, user: Owner):
 class Config(BaseModel):
     upi: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{1,127}@[a-zA-Z][a-zA-Z0-9.-]{1,63}$")
     provider: str = Field(default="Auto",pattern=r"^(FamApp|Kotak811|Auto)$")
+    exact_amount: bool = Field(default=False, strict=True)
 
 
 @app.put("/api/v1/config")
 def config(body: Config, user: Owner):
+    if body.exact_amount and body.provider != "FamApp":
+        raise HTTPException(422,"Choose FamApp to enable exact amount matching.")
     with db.connect() as c:
-        if (user["upi"],user["provider"]) != (body.upi,body.provider):
+        c.execute("BEGIN IMMEDIATE")
+        current = c.execute("SELECT upi,provider FROM users WHERE uid=?", (user["uid"],)).fetchone()
+        changed = tuple(current) != (body.upi,body.provider)
+        if changed:
             c.execute("UPDATE orders SET status='CANCELLED' WHERE uid=? AND status='PENDING'",(user["uid"],))
+        if changed or not body.exact_amount:
+            c.execute("DELETE FROM amount_checks WHERE uid=?", (user["uid"],))
+        if body.exact_amount:
+            c.execute("INSERT OR IGNORE INTO amount_mode(uid) VALUES(?)", (user["uid"],))
+        else:
+            c.execute("DELETE FROM amount_mode WHERE uid=?", (user["uid"],))
         c.execute("UPDATE users SET upi=?,provider=? WHERE uid=?",(body.upi,body.provider,user["uid"]))
     return {"saved":True}
 
@@ -356,6 +371,17 @@ def cancel(ref: str, user: User):
     return lookup(user,ref,True)
 
 
+@app.post("/api/v1/payments/{ref}/undo-amount-match")
+def undo_amount_match(ref: str, user: Owner):
+    """Remove only a provisional assignment. The order returns to manual review."""
+    uid = user["uid"]
+    with db.connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not db.release_amount(c,uid,ref):
+            raise HTTPException(409,"No provisional match to undo.")
+        return db.describe(c,c.execute("SELECT * FROM orders WHERE uid=? AND id=?", (uid,ref)).fetchone())
+
+
 class Confirmation(BaseModel):
     provider: str = Field(pattern=r"^(FamApp|Kotak811)$")
     transaction_id: str = Field(pattern=r"^[A-Z0-9]{8,35}$")
@@ -388,7 +414,10 @@ def verify(ref: str, body: Evidence, user: User):
                     WHERE uid=? AND tx=? ORDER BY matched IS NOT NULL DESC LIMIT 1""",
                  user["uid"], tx)
     verified = bool(row and row["matched"] == ref and order["status"] == "PAID")
-    if verified and order["match_method"] == "MERCHANT_CONFIRMED":
+    amount_matched = bool(row and row["matched"] == ref and order["status"] == "AMOUNT_MATCHED")
+    if amount_matched:
+        reason = "AMOUNT_MATCHED"
+    elif verified and order["match_method"] == "MERCHANT_CONFIRMED":
         verified = False
         reason = "MERCHANT_CONFIRMED"
     elif not row:
@@ -405,4 +434,4 @@ def verify(ref: str, body: Evidence, user: User):
         reason = "FILTERED"
     else:
         reason = "MANUAL_REVIEW"
-    return {"order": order, "verified": verified, "evidence": reason}
+    return {"order": order, "verified": verified, "amount_matched":amount_matched, "evidence": reason}

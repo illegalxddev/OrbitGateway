@@ -117,7 +117,7 @@ async def inspect_message(http, token, user, mid, source="worker"):
             return finish("OUTGOING")
         alert = alerts.read_alert(msg)
         if alert and alert.provider == provider:
-            return finish(db.record(user, mid, int(msg["internalDate"]), alert))
+            return finish(db.record(user, mid, int(msg["internalDate"]), alert, live=source=="worker"))
     except (ValueError, KeyError, UnicodeError, AssertionError, RecursionError):
         pass
     return finish("UNRECOGNIZED")
@@ -150,7 +150,7 @@ async def sync(http, user):
         else:
             ids = [m["id"] for m in page.get("messages", [])]
         for mid in dict.fromkeys(ids):
-            await inspect_message(http, token, user, mid)
+            await inspect_message(http, token, user, mid, "worker" if path=="history" else "recovery")
         if "nextPageToken" not in page:
             break
         params["pageToken"] = page["nextPageToken"]
@@ -158,6 +158,8 @@ async def sync(http, user):
         with db.connect() as c:
             c.execute("UPDATE users SET cursor=? WHERE uid=? AND generation=?",
                       (cursor, uid, user["generation"]))
+    if path == "history" and user["provider"] == "FamApp" and db.match_amounts(user):
+        event(uid, "AMOUNT_MATCHED", provider="FamApp")
 
 
 async def poll(http, uid):

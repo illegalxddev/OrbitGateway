@@ -9,8 +9,8 @@ for(const pathname of ['/','/dashboard','/transactions'])for(const connected of 
   const els=ids.settings.elements=[mk(),mk(),mk()];els.upi=els[0];els.provider=els[1];
   const tabs=['payments','inbox','play','prefs'].map(panel=>({...mk(),dataset:{panel}}));
   const document={getElementById(id){assert(ids[id],id);return ids[id]},querySelectorAll(){return tabs},querySelector:()=>mk(),createElement:mk,createElementNS:mk};
-  let created=false, cancelled=false, reason=null, detected=false, manual=false;
-  const data=()=>({status:manual?'PAID':cancelled?'CANCELLED':'PENDING',review:reason?{state:'AMBIGUOUS',reason}:detected?{state:'CREDIT_DETECTED',tx:'TXABC12345',provider:'FamApp',received:Date.now()}:null,match_method:manual?'MERCHANT_CONFIRMED':null,id:'ORBITPAY-a12345678901',amount:'1.25',upi:'merchant@upi',qr_url:'/demo.png'});
+  let match=null,created=false, cancelled=false, reason=null, detected=false, manual=false;
+  const data=()=>({status:match==='AMOUNT_MATCHED'?match:manual?'PAID':cancelled?'CANCELLED':'PENDING',review:reason?{state:'AMBIGUOUS',reason}:detected?{state:match||'CREDIT_DETECTED',tx:'TXABC12345',provider:'FamApp',received:Date.now()}:null,match_method:manual?'MERCHANT_CONFIRMED':null,id:'ORBITPAY-a12345678901',amount:'1.25',upi:'merchant@upi',qr_url:'/demo.png'});
   const fetch=async (path,options={})=>{
     const status=path.includes('gmail/status')&&!connected?401:200;
     let payload;
@@ -21,6 +21,7 @@ for(const pathname of ['/','/dashboard','/transactions'])for(const connected of 
       assert(options.headers['Idempotency-Key']);assert.equal(JSON.parse(options.body).amount,'1.25');
       created=true;payload=data();
     }else if(path.endsWith('payments'))payload=created?[data()]:[];
+    else if(path.endsWith('undo-amount-match')){match=null;payload=data()}
     else if(path.endsWith('confirm-receipt')){
       assert.equal(JSON.parse(options.body).bank_checked,true);manual=true;detected=false;payload=data();
     }
@@ -52,7 +53,11 @@ for(const pathname of ['/','/dashboard','/transactions'])for(const connected of 
         assert.equal(ids.state.textContent,'REVIEW');assert(ids.qr.hidden);assert(ids.bankConfirm.hidden);
         assert.match(ids.reviewDetails.textContent,copy);
       }
-      reason=null;detected=true;tabs[0].onclick();await tick();
+      reason=null;detected=true;match='CHECKING_AMOUNT';tabs[0].onclick();await tick();
+      assert.equal(ids.state.textContent,'CHECKING');assert(ids.bankConfirm.hidden);assert(ids.qr.hidden);
+      match='AMOUNT_MATCHED';tabs[0].onclick();await tick();
+      assert.equal(ids.state.textContent,'AMOUNT MATCHED');assert(!ids.undoMatch.hidden);assert(ids.qr.hidden);
+      await ids.undoMatch.click();await tick();assert(ids.undoMatch.hidden);
       assert.equal(ids.orders.children[0].children[1].textContent,'CREDIT DETECTED');
       assert.equal(ids.state.textContent,'CREDIT DETECTED');assert(ids.qr.hidden);assert(!ids.bankConfirm.hidden);
       await ids.bankConfirm.click();assert.equal(ids.state.textContent,'PAID · MANUAL');assert(ids.bankConfirm.hidden);

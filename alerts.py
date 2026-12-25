@@ -2,6 +2,7 @@
 import base64
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from email import policy
 from email.parser import HeaderParser
@@ -19,6 +20,26 @@ class Alert:
     tx: str
     payer: str
     note: str | None
+    # Only a clean, dated FamApp receipt can enter the optional amount matcher.
+    paid_minute: int | None = None
+
+
+def fam_minute(text):
+    dates = re.findall(r"\bDate\s*:\s*(\d{1,2}:\d{2} [AP]M) IST,\s*(\d{1,2}) ([A-Za-z]+) (\d{4})\b", text, re.I)
+    if len(dates) != 1:
+        return None
+    clock, day, month, year = dates[0]
+    months = "january february march april may june july august september october november december".split()
+    try:
+        h, m = clock[:-3].split(":")
+        if not 1 <= int(h) <= 12:
+            return None
+        hour = int(h) % 12 + (12 if clock[-2:].upper() == "PM" else 0)
+        ist = timezone(timedelta(hours=5, minutes=30))
+        return int(datetime(int(year), months.index(month.lower())+1, int(day),
+                            hour, int(m), tzinfo=ist).timestamp() * 1000)
+    except ValueError:
+        return None
 
 
 def header(msg, name):
@@ -158,4 +179,13 @@ def read_alert(msg):
     if len(notes) > 1:
         return None
     # One representation may omit a labelled reference present in the other.
-    return next((a for a in good if a.note), good[0])
+    chosen = next((a for a in good if a.note), good[0])
+    if (provider != "FamApp" or chosen.note or not chosen.payer or
+            any(re.search(r"orbitpay|\b(?:note|remarks?|message|description)\s*:|\b(?:declined|refund(?:ed)?|sent)\b", b, re.I)
+                for b in parts)):
+        return chosen
+    minutes = {fam_minute(b) for b in parts if re.search(r"\bDate\s*:", b, re.I)}
+    if len(minutes) == 1 and None not in minutes and any(
+            a and fam_minute(b) is not None for a, b in zip(parsed, parts)):
+        return Alert(provider, chosen.paise, chosen.tx, chosen.payer, None, minutes.pop())
+    return chosen

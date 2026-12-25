@@ -13,6 +13,8 @@ from dotenv import load_dotenv
 load_dotenv()
 DB = os.getenv("DB_PATH", "orbit.sqlite3")
 TTL = 6 * 3600
+AMOUNT_WINDOW = 5 * 60 * 1000
+CHECK_DELAY = 3000
 ALPHABET = string.ascii_letters + string.digits
 
 
@@ -58,6 +60,11 @@ def init():
         CREATE INDEX IF NOT EXISTS recent ON credits(uid,received DESC);
         CREATE INDEX IF NOT EXISTS order_history ON orders(uid,created DESC);
         CREATE INDEX IF NOT EXISTS pending ON orders(uid,status,expires);
+        CREATE TABLE IF NOT EXISTS amount_mode(uid TEXT PRIMARY KEY REFERENCES users);
+        CREATE TABLE IF NOT EXISTS amount_checks(
+          ref TEXT PRIMARY KEY REFERENCES orders, uid TEXT NOT NULL REFERENCES users,
+          deadline INTEGER NOT NULL, message TEXT, ready INTEGER);
+        CREATE INDEX IF NOT EXISTS due_checks ON amount_checks(uid,ready);
         """)
 
 
@@ -74,6 +81,7 @@ def now():
 def expire(c, uid):
     c.execute("""UPDATE orders SET status='EXPIRED'
                  WHERE uid=? AND status='PENDING' AND expires<=?""", (uid, now()))
+    c.execute("DELETE FROM amount_checks WHERE uid=? AND deadline<=?", (uid,now()))
 
 
 def create_order(user, paise, idem):
@@ -91,9 +99,17 @@ def create_order(user, paise, idem):
             return describe(c, prev)
         ref = "ORBITPAY-" + "".join(secrets.choice(ALPHABET) for _ in range(12))
         stamp = now()
+        exact = active["provider"] == "FamApp" and c.execute(
+            "SELECT 1 FROM amount_mode WHERE uid=?", (uid,)).fetchone()
+        if exact and c.execute("""SELECT 1 FROM orders WHERE uid=? AND status='PENDING'
+                                   AND paise=? LIMIT 1""", (uid,paise)).fetchone():
+            raise ValueError("An order for this amount is open. Reopen it in Recent orders.")
         c.execute("INSERT INTO orders VALUES (?,?,?,?,?,?,?,'PENDING',NULL,?)",
                   (ref, uid, paise, stamp, stamp+TTL*1000, user["upi"], user["provider"], idem))
-        return public_order(dict(c.execute("SELECT * FROM orders WHERE id=?", (ref,)).fetchone()))
+        if exact:
+            c.execute("INSERT INTO amount_checks(ref,uid,deadline) VALUES(?,?,?)",
+                      (ref,uid,stamp+AMOUNT_WINDOW))
+        return describe(c,c.execute("SELECT * FROM orders WHERE id=?", (ref,)).fetchone())
 
 
 def public_order(row):
@@ -110,7 +126,21 @@ def public_order(row):
     return data
 
 
-def record(user, msg_id, received, alert):
+def release_amount(c, uid, ref):
+    """Reopen only a provisional assignment, in the caller's write transaction."""
+    released = c.execute("""UPDATE orders SET status=CASE
+        WHEN expires<=? THEN 'EXPIRED'
+        WHEN EXISTS (SELECT 1 FROM users u WHERE u.uid=orders.uid AND u.token IS NOT NULL
+                     AND u.upi=orders.upi AND u.provider=orders.provider) THEN 'PENDING'
+        ELSE 'CANCELLED' END,tx=NULL
+        WHERE uid=? AND id=? AND status='AMOUNT_MATCHED'""",(now(),uid,ref))
+    if released.rowcount:
+        c.execute("""UPDATE credits SET matched=NULL,result='MANUAL_REVIEW'
+                   WHERE uid=? AND matched=? AND result='AMOUNT_MATCHED'""",(uid,ref))
+    return bool(released.rowcount)
+
+
+def record(user, msg_id, received, alert, *, live=False):
     """One credit, at most one order. Only consider orders belonging to this mailbox."""
     uid = user["uid"]
     with connect() as c:
@@ -121,8 +151,26 @@ def record(user, msg_id, received, alert):
             return "OUT_OF_WINDOW"
         if active["provider"] not in ("Auto", alert.provider):
             return "FILTERED"
+        if c.execute("""SELECT 1 FROM credits WHERE uid=? AND
+                        (message=? OR (provider=? AND tx=?))""",
+                     (uid,msg_id,alert.provider,alert.tx)).fetchone():
+            return "DUPLICATE"
         expire(c, uid)
         order = c.execute("SELECT * FROM orders WHERE uid=? AND id=?", (uid, alert.note)).fetchone()
+        # A late, stronger reference supersedes a provisional allocation. A
+        # second unreferenced receipt before the next QR reopens the first.
+        if (order and order["status"] == "AMOUNT_MATCHED" and order["paise"] == alert.paise
+                and order["provider"] == alert.provider and order["upi"] == active["upi"]
+                and order["created"] <= received < order["expires"] and now() < order["expires"]):
+            release_amount(c,uid,order["id"])
+            order = c.execute("SELECT * FROM orders WHERE uid=? AND id=?", (uid, alert.note)).fetchone()
+        if alert.provider == "FamApp" and alert.note is None:
+            latest = c.execute("""SELECT id,status FROM orders WHERE uid=? AND paise=?
+                AND created<=? AND created>? AND provider IN ('FamApp','Auto')
+                ORDER BY created DESC,rowid DESC LIMIT 1""",
+                (uid,alert.paise,received,received-AMOUNT_WINDOW)).fetchone()
+            if latest and latest["status"] == "AMOUNT_MATCHED":
+                release_amount(c,uid,latest["id"])
         result = "MANUAL_REVIEW"
         matched = None
         if order and order["paise"] != alert.paise:
@@ -131,16 +179,64 @@ def record(user, msg_id, received, alert):
               and order["provider"] in ("Auto", alert.provider)
               and order["created"] <= received < order["expires"]):
             result, matched = "MATCHED", alert.note
-        inserted = c.execute("""INSERT INTO credits VALUES(?,?,?,?,?,?,?,?,?,?)
-                                ON CONFLICT DO NOTHING""",
-                             (uid, msg_id, alert.provider, alert.tx, alert.paise, alert.payer,
-                              alert.note, received, result, matched))
-        if not inserted.rowcount:
-            return "DUPLICATE"
+        c.execute("INSERT INTO credits VALUES(?,?,?,?,?,?,?,?,?,?)",
+                  (uid, msg_id, alert.provider, alert.tx, alert.paise, alert.payer,
+                   alert.note, received, result, matched))
         if matched:
             c.execute("UPDATE orders SET status='PAID',tx=? WHERE uid=? AND id=?",
                       (alert.tx, uid, matched))
+        elif (live and result == "MANUAL_REVIEW" and alert.provider == "FamApp"
+              and active["provider"] == "FamApp" and alert.note is None
+              and alert.paid_minute is not None and alert.paid_minute <= received <= now()
+              and received - alert.paid_minute < 120000):
+            # FamApp prints only minutes. Require overlap with the QR's lifetime
+            # as well as a Gmail receipt timestamp inside the five-minute window.
+            queued = c.execute("""UPDATE amount_checks SET message=?,ready=?
+                WHERE uid=? AND message IS NULL AND deadline>? AND ref IN (
+                  SELECT id FROM orders WHERE uid=? AND status='PENDING' AND provider='FamApp'
+                  AND upi=? AND paise=? AND created<=? AND created<?)""",
+                (msg_id, now()+CHECK_DELAY, uid, received, uid, active["upi"], alert.paise,
+                 received, alert.paid_minute+60000))
+            if queued.rowcount:
+                return "CHECKING_AMOUNT"
         return result
+
+
+def match_amounts(user):
+    """Run only after a complete incremental sync, never on a partial Gmail page."""
+    uid = user["uid"]
+    if not one("SELECT 1 FROM amount_checks WHERE uid=? AND ready<=? LIMIT 1",uid,now()):
+        return 0
+    count = 0
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        stamp = now()
+        checks = c.execute("SELECT * FROM amount_checks WHERE uid=? AND ready<=?",(uid,stamp)).fetchall()
+        for check in checks:
+            ref = check["ref"]
+            c.execute("DELETE FROM amount_checks WHERE ref=?", (ref,))
+            if stamp >= check["deadline"]:
+                continue
+            row = c.execute("""SELECT o.* FROM orders o JOIN users u ON o.uid=u.uid
+                JOIN amount_mode m ON m.uid=u.uid WHERE o.uid=? AND o.id=? AND o.upi=u.upi
+                AND o.provider='FamApp' AND u.provider=o.provider AND u.token IS NOT NULL
+                AND u.generation=? AND o.status='PENDING'""",(uid,ref,user["generation"])).fetchone()
+            if not row:
+                continue
+            review = suggestion(c,row)
+            if not review or review["state"] != "CREDIT_DETECTED":
+                continue
+            # Bind to the exact live message. No stale rescan or conflicting
+            # reference can be substituted, even if an amount is identical.
+            used = c.execute("""UPDATE credits SET matched=?,result='AMOUNT_MATCHED'
+                WHERE uid=? AND message=? AND tx=? AND provider='FamApp' AND matched IS NULL
+                AND note IS NULL AND result='MANUAL_REVIEW'""",
+                (ref,uid,check["message"],review["tx"]))
+            if used.rowcount:
+                c.execute("UPDATE orders SET status='AMOUNT_MATCHED',tx=? WHERE uid=? AND id=?",
+                          (review["tx"],uid,ref))
+                count += 1
+    return count
 
 def suggestion(c, row):
     """A possible credit for review only. Amount and time never prove ownership."""
@@ -178,6 +274,20 @@ def describe(c, row):
     data = public_order(row)
     data["review"] = suggestion(c, row)
     data["match_method"] = None
+    if data["status"] == "PENDING":
+        check = c.execute("SELECT deadline,ready FROM amount_checks WHERE ref=? AND deadline>?",
+                          (row["id"],now())).fetchone()
+        if check:
+            data["amount_match_until"] = check["deadline"]
+            if check["ready"] and data["review"] and data["review"]["state"] == "CREDIT_DETECTED":
+                data["review"]["state"] = "CHECKING_AMOUNT"
+    if data["status"] == "AMOUNT_MATCHED":
+        data["match_method"] = "EXACT_AMOUNT"
+        credit = c.execute("""SELECT provider,tx,payer,received FROM credits
+                            WHERE uid=? AND matched=? AND result='AMOUNT_MATCHED'""",
+                           (row["uid"],row["id"])).fetchone()
+        if credit:
+            data["review"] = {"state":"AMOUNT_MATCHED", **dict(credit)}
     if data["status"] == "PAID":
         audit = c.execute("SELECT confirmed FROM confirmations WHERE ref=? AND uid=?",
                           (row["id"],row["uid"])).fetchone()
@@ -195,8 +305,8 @@ def confirm(user, ref, provider, tx):
         row = c.execute("SELECT * FROM orders WHERE uid=? AND id=?", (uid,ref)).fetchone()
         if not row:
             raise LookupError("Unknown payment")
-        review = suggestion(c,row)
-        if (not review or review["state"] != "CREDIT_DETECTED" or review["provider"] != provider
+        review = describe(c,row)["review"]
+        if (not review or review["state"] not in ("CREDIT_DETECTED","AMOUNT_MATCHED") or review["provider"] != provider
                 or review["tx"] != tx):
             raise ValueError("This credit is no longer uniquely available. Refresh the order.")
         active = c.execute("SELECT upi,provider,token FROM users WHERE uid=?", (uid,)).fetchone()
@@ -206,8 +316,9 @@ def confirm(user, ref, provider, tx):
         if stamp >= row["expires"]:
             raise ValueError("Order expired")
         used = c.execute("""UPDATE credits SET matched=?,result='MERCHANT_CONFIRMED'
-                          WHERE uid=? AND provider=? AND tx=? AND matched IS NULL AND note IS NULL""",
-                         (ref,uid,provider,tx))
+                          WHERE uid=? AND provider=? AND tx=? AND note IS NULL AND
+                          (matched IS NULL OR (matched=? AND result='AMOUNT_MATCHED'))""",
+                         (ref,uid,provider,tx,ref))
         if used.rowcount != 1:
             raise ValueError("Credit unavailable")
         c.execute("INSERT INTO confirmations VALUES(?,?,?,?,?)",(ref,uid,provider,tx,stamp))

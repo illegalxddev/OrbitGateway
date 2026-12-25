@@ -455,3 +455,162 @@ class Integration(unittest.TestCase):
         item = self.client.get(path+current).json()
         self.assertEqual(item["review"]["state"], "CREDIT_DETECTED")
         self.assertEqual(item["status"], "PENDING")
+
+    def amount_setup(self, amount="2.00"):
+        self.cfg = {"upi":"demo@upi", "provider":"FamApp", "exact_amount":True}
+        self.assertEqual(self.client.put("/api/v1/config",json=self.cfg).status_code,200)
+        self.user = db.one("SELECT * FROM users WHERE uid='u1'")
+        self.clock = self.keep(patch("db.now",return_value=(db.now()//60000+1)*60000+5000))
+        self.path = "/api/v1/payments/"+self.order(amount)
+        from datetime import datetime, timezone, timedelta
+        dt = datetime.fromtimestamp(db.now()/1000, timezone(timedelta(hours=5,minutes=30)))
+        self.body = FAM.replace("₹240.0","₹2.0").replace("Today",dt.strftime("%I:%M %p IST, %d %B %Y"))
+        self.alert = alerts.read_alert(mail(self.body))
+        self.assertEqual(self.alert.paid_minute,db.now()-5000)
+        self.clock.return_value += 12000
+
+    def queue_amount(self):
+        self.assertEqual(db.record(self.user,"live",db.now(),self.alert,live=True),"CHECKING_AMOUNT")
+        self.assertEqual(db.match_amounts(self.user),0)
+        self.clock.return_value += db.CHECK_DELAY
+
+    def test_exact_amount_worker_no_note(self):
+        self.amount_setup()
+        item = self.client.get(self.path).json()
+        self.assertEqual(parse_qs(urlsplit(item["upi_uri"]).query)["am"],["2.00"])
+        self.assertEqual(item["amount_match_until"],item["created"]+300000)
+        previous = self.reply
+        def reply(req):
+            if req.url.path.endswith("/messages/m"):
+                return httpx.Response(200,json=mail(self.body,mime="text/html"))
+            return previous(req)
+        async def poll():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+                await g.poll(http,"u1")
+        asyncio.run(poll())
+        self.assertEqual(self.client.get(self.path).json()["review"]["state"], "CHECKING_AMOUNT")
+        self.clock.return_value += 3500
+        self.responses.append(httpx.Response(200,json={"historyId":"12"}))
+        asyncio.run(poll())
+        self.assertEqual(g.status("u1")["last_event"],"AMOUNT_MATCHED")
+        item = self.client.get(self.path).json()
+        self.assertEqual((item["status"],item["match_method"],item["tx"]),
+                         ("AMOUNT_MATCHED","EXACT_AMOUNT",self.alert.tx))
+        self.assertNotIn("upi_uri",item)
+        self.assertEqual(self.client.get(self.path+"/qr.png").status_code,409)
+        v = self.client.post(self.path+"/verify",json={"transaction_id":self.alert.tx}).json()
+        self.assertTrue(v["amount_matched"])
+        self.assertFalse(v["verified"])
+        self.assertEqual(v["evidence"],"AMOUNT_MATCHED")
+        self.assertEqual(db.record(self.user,"replay",db.now(),self.alert,live=True),"DUPLICATE")
+        self.assertEqual(self.client.post(self.path+"/undo-amount-match",headers={"Origin":"https://example.org"}).status_code,403)
+        self.assertEqual(self.client.post(self.path+"/undo-amount-match").json()["status"],"PENDING")
+        self.assertEqual(db.match_amounts(self.user),0)
+        self.assertEqual(self.client.post(self.path+"/undo-amount-match").status_code,409)
+        self.assertIsNone(self.client.get("/api/v1/transactions").json()[0]["matched"])
+
+    def test_exact_amount_competing_credits(self):
+        self.amount_setup()
+        self.queue_amount()
+        db.record(self.user,"live2",db.now(),replace(self.alert,tx="TEST00000002"),live=True)
+        self.assertEqual(db.match_amounts(self.user),0)
+        self.assertEqual(self.client.get(self.path).json()["review"]["reason"],"MULTIPLE_CREDITS")
+
+    def test_exact_amount_reuse_after_confirm(self):
+        self.amount_setup()
+        self.queue_amount()
+        self.assertEqual(db.match_amounts(self.user),1)
+        payload = {"transaction_id":self.alert.tx,"provider":"FamApp","bank_checked":True}
+        self.assertEqual(self.client.post(self.path+"/confirm-receipt",json=payload).json()["match_method"],
+                         "MERCHANT_CONFIRMED")
+        self.assertEqual(self.client.post(self.path+"/undo-amount-match").status_code,409)
+        self.order("2")
+        self.assertEqual(db.record(self.user,"again",db.now(),self.alert,live=True),"DUPLICATE")
+        self.assertEqual(self.read(),"PENDING")
+
+    def test_exact_amount_guards(self):
+        self.amount_setup()
+        self.assertEqual(self.client.post("/api/v1/payments",json={"amount":"2.0"}).status_code,409)
+        for suffix in (" Note: wrong"," ORBITPAY-invalid"," Remarks: ORBITPAY-aa0011001122"):
+            self.assertIsNone(alerts.read_alert(mail(self.body+suffix)).paid_minute)
+        for i, change in enumerate([{"paise":201},{"paise":199},{"paid_minute":None},
+                                    {"paid_minute":db.now()-100000},{"note":"ORBITPAY-Abc456789012"}]):
+            a = replace(self.alert,tx="TEST0000000"+str(i),**change)
+            self.assertNotEqual(db.record(self.user,str(i),db.now(),a,live=True),"CHECKING_AMOUNT")
+        self.assertEqual(db.record(self.user,"rescan",db.now(),self.alert),"MANUAL_REVIEW")
+        self.clock.return_value += 4000
+        self.assertEqual(db.match_amounts(self.user),0)
+        self.assertEqual(self.read(),"PENDING")
+
+    def test_exact_amount_disabled_in_flight(self):
+        self.amount_setup()
+        self.queue_amount()
+        self.client.put("/api/v1/config",json=dict(self.cfg,exact_amount=False))
+        self.assertEqual(db.match_amounts(self.user),0)
+        self.client.put("/api/v1/config",json=self.cfg)
+        self.assertNotIn("amount_match_until",self.client.get(self.path).json())
+        self.assertEqual(self.read(),"PENDING")
+
+    def test_exact_amount_cancel_and_timeout(self):
+        self.amount_setup()
+        self.queue_amount()
+        self.client.post(self.path+"/cancel")
+        self.assertEqual(db.match_amounts(self.user),0)
+        self.assertEqual(self.read(),"CANCELLED")
+        self.order("2")
+        self.clock.return_value += 300000
+        late = replace(self.alert,tx="TEST00000500",paid_minute=db.now()//60000*60000)
+        self.assertEqual(db.record(self.user,"late",db.now(),late,live=True),"MANUAL_REVIEW")
+        self.assertEqual(self.read(),"PENDING")
+
+    def test_exact_amount_reference_wins(self):
+        self.amount_setup()
+        self.queue_amount()
+        tagged = replace(self.alert,tx="TEST00000999",note=self.ref)
+        self.assertEqual(db.record(self.user,"other",db.now(),tagged,live=True),"MATCHED")
+        self.assertEqual(db.match_amounts(self.user),0)
+        self.assertEqual(self.client.get(self.path).json()["match_method"],"REFERENCE")
+
+    def test_late_competition_reopens_provisional_match(self):
+        self.amount_setup()
+        self.queue_amount()
+        self.assertEqual(db.match_amounts(self.user),1)
+        self.clock.return_value += 3000
+        self.assertEqual(db.record(self.user,"another",db.now(),replace(self.alert,tx="TEST00000200"),live=True),
+                         "MANUAL_REVIEW")
+        self.assertEqual(self.client.get(self.path).json()["review"]["reason"],"MULTIPLE_CREDITS")
+        self.assertEqual(self.read(),"PENDING")
+
+    def test_stronger_reference_after_provisional_match(self):
+        self.amount_setup()
+        self.queue_amount()
+        self.assertEqual(db.match_amounts(self.user),1)
+        tagged = replace(self.alert,tx="TEST00000999",note=self.ref)
+        self.assertEqual(db.record(self.user,"other",db.now(),tagged,live=True),"MATCHED")
+        self.assertEqual(self.client.get(self.path).json()["match_method"],"REFERENCE")
+        self.assertEqual(self.read(),"PAID")
+
+    def test_sequential_exact_amount_orders(self):
+        self.amount_setup()
+        self.queue_amount()
+        self.assertEqual(db.match_amounts(self.user),1)
+        self.clock.return_value += 10000
+        self.order("2")
+        self.assertEqual(db.record(self.user,"next",db.now(),replace(self.alert,tx="TEST00000888"),live=True),
+                         "CHECKING_AMOUNT")
+        self.clock.return_value += 4000
+        self.assertEqual(db.match_amounts(self.user),1)
+        self.assertEqual(self.read(),"AMOUNT_MATCHED")
+        self.assertEqual(self.client.get(self.path).json()["status"],"AMOUNT_MATCHED")
+
+    def test_fam_html_and_untrusted(self):
+        body = """<p>You have successfully received</p><h2>₹2.0</h2>
+        <p>from <b>Example</b></p><table>
+        <tr><td>Transaction ID :</td><td>FMPIB1234567890</td></tr>
+        <tr><td>Date :</td><td>09:41 PM IST, 15 November 2025</td></tr>
+        <tr><td>Updated Balance :</td><td>₹300.0</td></tr></table>"""
+        m = mail(body,mime="text/html")
+        self.assertEqual(alerts.read_alert(m).paise,200)
+        self.assertEqual(alerts.read_alert(m).paid_minute,1763223060000)
+        m["payload"]["headers"][1]["value"]="mx.google.com; dkim=fail"
+        self.assertIsNone(alerts.read_alert(m))

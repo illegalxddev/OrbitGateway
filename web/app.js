@@ -77,6 +77,7 @@ function display(){
     if(!loaded && me){
       $('settings').elements.upi.value=me.upi;
       $('settings').elements.provider.value=me.provider;
+      $('exactMode').value=me.exact_amount?'on':'off';
       loaded=true;
     }
     $('last').textContent=stamp(me?.last_sync);
@@ -103,7 +104,7 @@ function render(){
     cell(r.tx,r.note||'No payment note');
     cell(r.payer||'Unknown sender',new Date(r.received).toLocaleString('en-IN'));
     const b=document.createElement('span');b.className='badge';
-    b.textContent={MATCHED:'Matched',MERCHANT_CONFIRMED:'Merchant confirmed',MANUAL_REVIEW:'Review',AMOUNT_MISMATCH:'Amount mismatch'}[r.result]||'Review';
+    b.textContent={MATCHED:'Reference matched',AMOUNT_MATCHED:'Amount matched',MERCHANT_CONFIRMED:'Merchant confirmed',MANUAL_REVIEW:'Review',AMOUNT_MISMATCH:'Amount mismatch'}[r.result]||'Review';
     item.append(b);$('list').append(item);
   }
 }
@@ -139,6 +140,10 @@ function action(id,fn){
 $('settings').onsubmit=async e=>{
   e.preventDefault();
   const body=Object.fromEntries(new FormData(e.target));
+  body.exact_amount=$('exactMode').value==='on';
+  if(body.exact_amount&&body.provider!=='FamApp')return notice('Select FamApp as provider for exact amount matching.');
+  if(me&&(me.upi!==body.upi||me.provider!==body.provider)&&me.upi&&
+      !confirm('Changing UPI ID or provider will cancel pending orders. Continue?'))return;
   try{await request(api+'config','PUT',body);notice('UPI settings saved.');pendingId=null;switchPanel('payments');await sync()}catch(err){notice(err.message)}
 };
 action('test',async()=>{
@@ -169,6 +174,8 @@ $('refresh').onclick=sync;
 addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 const reasons={
   OUTGOING:'Outgoing payment. No incoming credit recorded.',
+  AMOUNT_MATCHED:'Linked by exact amount and time. Check your bank before delivery.',
+  CHECKING_AMOUNT:'Checking for competing credits. Do not pay again.',
   MERCHANT_CONFIRMED:'Receipt manually confirmed by the merchant. No automatic reference match.',
   MATCHED:'Exact reference and amount matched a credit email. Confirm settlement in your bank.',
   MANUAL_REVIEW:'Credit found without an eligible matching note. Check the bank before fulfilling.',
@@ -212,6 +219,7 @@ function monitor(){
   $('destination').textContent=ready?'Pay to  ·  '+me.upi+'  /  '+me.provider:
     enabled?'Save your UPI ID in Settings first.':'Connect your Gmail account in Settings first.';
   $('configure').hidden=ready;
+  $('orderHint').textContent=me?.exact_amount?'Exact amount on · 5 minutes · One open order per amount.':'Exact amount matching is available for FamApp in Settings.';
   $('make').disabled=!ready||creating;
   $('checks').textContent=me?.checks??'—';
   $('processed').textContent=me?.messages??'—';
@@ -239,6 +247,8 @@ function monitor(){
   }
 }
 function orderLabel(o){
+  if(o.status==='AMOUNT_MATCHED')return 'AMOUNT MATCHED';
+  if(o.review?.state==='CHECKING_AMOUNT')return 'CHECKING';
   if(o.match_method==='MERCHANT_CONFIRMED')return 'PAID · MANUAL';
   if(o.review?.state==='CREDIT_DETECTED')return 'CREDIT DETECTED';
   return o.review?'REVIEW':o.status;
@@ -259,17 +269,21 @@ function renderOrder(o){
   selected=o;
   $('order').hidden=false;$('blank').hidden=true;
   const review=o.review;
-  const unique=review?.state==='CREDIT_DETECTED';
+  const matched=review?.state==='AMOUNT_MATCHED';
+  const checking=review?.state==='CHECKING_AMOUNT';
+  const unique=review?.state==='CREDIT_DETECTED'||matched;
   const manual=o.match_method==='MERCHANT_CONFIRMED';
   $('reviewCard').hidden=!review;
   $('bankConfirm').hidden=!unique;
-  $('reviewTitle').textContent=unique?'Credit detected · Check before confirming':'Multiple possible matches';
-  $('reviewDetails').textContent=!review?'':unique?
+  $('undoMatch').hidden=!matched;
+  $('reviewTitle').textContent=matched?'Auto-matched by amount':checking?'Checking for other credits…':unique?'Credit detected · Check before confirming':'Multiple possible matches';
+  $('reviewDetails').textContent=!review?'':(unique||checking)?
     [review.provider,review.payer||'Payer unavailable',review.tx,dateTime(review.received)].join(' · '):
     review.reason==='MULTIPLE_CREDITS'?'Several unassigned credits fit this order. Check their transaction IDs in Inbox activity.':
     review.reason==='MULTIPLE_OPEN_ORDERS'?'One credit fits several open orders. Check the payer and order history.':
     'More than one order or credit fits. No receipt was assigned.';
-  $('reviewInfo').textContent=unique?
+  $('reviewInfo').textContent=matched?'Receipt linked automatically. No order note was available. Check the payer in FamApp before delivery. Undo if unrelated.':
+    checking?'Waiting for a complete Gmail sync. Do not pay again.':unique?
     'The email has no usable order note. Check the sender, amount, transaction ID and receiving account in your bank app. Do not pay again.':
     'No receipt has been assigned. Do not pay again.';
   $('state').textContent=orderLabel(o);
@@ -282,7 +296,7 @@ function renderOrder(o){
   $('reference').textContent=o.id;
   $('expires').textContent=o.status==='PENDING'?'Expires '+dateTime(o.expires):'Created '+dateTime(o.created);
   $('explain').textContent=review?'':manual?'Manually confirmed · '+o.tx+' · '+dateTime(o.confirmed_at):{
-    PENDING:'Waiting for an authenticated credit email. Missing payment note? Check Inbox activity for review.',
+    PENDING:o.amount_match_until?'Exact amount matching until '+stamp(o.amount_match_until)+'. After that, missing notes require review.':'Waiting for an authenticated credit email. Missing payment note? Check Inbox activity for review.',
     PAID:'Matched '+o.tx+'. Check receipt in your bank before fulfilment.',
     EXPIRED:'Order expired. Do not use a previously downloaded QR.',
     CANCELLED:'Order cancelled. A downloaded QR may still send money. Do not use it.'
@@ -360,9 +374,15 @@ if(page==='dashboard'){
     }catch(e){$('scanResult').textContent=e.message}
     finally{scanning=false;cooldown=Date.now()+1500}
   });
+  action('undoMatch',async()=>{
+    const order=selected;
+    if(order?.status!=='AMOUNT_MATCHED'||!confirm('Unlink this credit? This will not reverse any transfer.'))return;
+    const result=await request(api+'payments/'+order.id+'/undo-amount-match','POST');
+    revision++;if(selected?.id===order.id)renderOrder(result);
+  });
   action('bankConfirm',async()=>{
     const order=selected, credit=order?.review;
-    if(credit?.state!=='CREDIT_DETECTED')return;
+    if(!['CREDIT_DETECTED','AMOUNT_MATCHED'].includes(credit?.state))return;
     const question='Have you checked ₹'+order.amount+' from '+(credit.payer||'this payer')+
       ' in your bank app? Confirm that '+credit.tx+' belongs to '+order.id+
       ' at '+order.upi+'. This will mark the order PAID · MANUAL.';

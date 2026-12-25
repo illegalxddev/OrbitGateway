@@ -1,10 +1,17 @@
-# OrbitGateway v0.0.4 Beta · Ubuntu VPS setup
+# OrbitGateway v0.0.5 Beta · Ubuntu VPS setup
 
 Ye guide Ubuntu 22.04 / 24.04, systemd aur public IPv4 wale VPS ke liye hai. Domain **orbitpaygateway.xyz** hai. Project, GitHub repo aur Linux service ka naam OrbitGateway hi hai.
 
 Website par Google login, Gmail test, UPI settings aur transaction monitor hain. Merchant dashboard aur API dono se payment QR generate kar sakte ho.
 
-## v0.0.4 mein purana credit kaise check karein
+## v0.0.5 mein exact amount kaise on karein
+
+1. Update ke baad Dashboard → Settings kholo. Provider **FamApp** select karo. UPI ID ya provider badalne par pending orders cancel honge.
+2. **Orders without a note → Exact amount · FamApp → Save settings**. Purane QR manual review mein rahenge. Unke liye dobara payment mat bhejo.
+3. Naye QR par ₹2.00 ka amount ₹2.00 hi rahega. Same amount ka ek hi open order banega. Agle 5 minute mein ek fresh authenticated credit aaya aur time bhi fit hua toh worker 3 second rukkar next successful Gmail sync par **AMOUNT MATCHED** dikhayega.
+4. Ye provisional match hai. Galat credit ho toh **Undo match** karo. API mein amount_matched true aa sakta hai aur verified false rahega. Delivery se pehle FamApp record check karo. Ek se zyada eligible credits manual review mein jayenge.
+
+## Purana credit kaise check karein
 
 Same amount ke paid, cancelled aur expired orders ab suggestion ko block nahi karenge. Dashboard refresh karke existing order kholo. Agar REVIEW dikhe toh reason padho. Ek se zyada open orders ya unused credits ho sakte hain. Sirf match banane ke liye koi order cancel mat karo.
 
@@ -12,7 +19,7 @@ Update ke baad pending order ke liye worker recent alerts dobara check karega. Z
 
 Payment QR → Recent orders mein purana order kholo. Note missing hone par ek unique possible match ke liye CREDIT DETECTED dikhega. Dobara pay mat karo. FamApp mein amount, payer, receiving account aur transaction ID check karo. Sirf jab pakka ho ki ye isi order ka credit hai tab Confirm bank receipt dabao. PAID · MANUAL ka matlab merchant ne confirm kiya hai. Agar multiple possible matches hain to confirmation disabled rahegi. Automatic fulfilment ke liye sirf PAID dekhna kaafi nahi hai. README mein match_method ka difference dekho.
 
-## v0.0.1, v0.0.2 ya v0.0.3 already installed hai?
+## v0.0.1, v0.0.2, v0.0.3 ya v0.0.4 already installed hai?
 
 Existing VPS par setup.sh dobara chalane ki zaroorat nahi hai. Usi user se login karo jisne git clone kiya tha. Pehle confirm karo ki repo folder sahi hai. Agar purani API key kabhi QR ya chat mein paste ki thi to use Dashboard mein Revoke ya Rotate karo.
 
@@ -27,11 +34,11 @@ Agar pehle ZIP use ki thi, nayi ZIP ek alag folder mein unzip karo. Uske OrbitGa
 
 - Update script pehle staged code ke tests chalati hai. Phir /var/backups/orbitgateway ke andar env, installed source aur SQLite ka private backup banati hai. Backup ko public share mat karna.
 - Backend restart hota hai. Local health check fail hua toh script previous code restore karti hai. Existing DB, Google client, stored API keys aur Caddy settings preserve hote hain.
-- Health response mein version 0.0.4-beta aur ok true dekho. Browser mein Ctrl + Shift + R karo.
+- Health response mein version 0.0.5-beta aur ok true dekho. Browser mein Ctrl + Shift + R karo.
 - Dashboard → Settings → Test Gmail read. UPI ID check karo. Payment QR → amount → Generate QR. API key paste karne ki zaroorat nahi hai. Download PNG aur recent orders yahin hain.
 - QR banana free hai. UPI app mein approve karne par asli paise transfer honge. Test ke liye sirf QR generate karke Cancel order bhi kar sakte ho. Purane saved QR ko cancel ke baad bhi UPI app accept kar sakti hai.
 - Inbox activity → Scan inbox now se pichhle 24 hours ke maximum 10 supported email alerts check honge. Connection se pehle ke credits import nahi honge. Gmail checks badhne ka matlab worker chal raha hai. Result ke liye verification log aur latest credits dekho.
-- Verify transaction mein transaction ID ya RRN enter karo. Note missing hone par MANUAL_REVIEW hi rahega. API playground → request select karo → Send request se HTTP status, response time aur JSON milega.
+- Verify transaction mein transaction ID ya RRN enter karo. Note missing ho toh default MANUAL_REVIEW hai. API playground → request select karo → Send request se HTTP status, response time aur JSON milega.
 
 ## 1. DNS aur network
 
@@ -121,7 +128,7 @@ ZIP ko SFTP se VPS ke home folder mein upload karo. Filename same rakho.
 cd ~
 sudo apt-get update
 sudo apt-get install -y unzip
-unzip OrbitGateway-v0.0.4-beta.zip -d OrbitGateway-upload
+unzip OrbitGateway-v0.0.5-beta.zip -d OrbitGateway-upload
 cd OrbitGateway-upload/OrbitGateway
 ~~~
 
@@ -190,7 +197,7 @@ Expected service status active hai. JSON mein ok true aur oauth_configured true 
 5. Response se ORBITPAY- wala id copy karo. GET /api/v1/payments/{ref} mein ref ki jagah id daalo. PENDING expected hai. Order banana khud se paise nahi kaatega.
 6. POST /api/v1/payments/{ref}/cancel se order cancel karo. Status CANCELLED hona chahiye. Test ke baad Swagger se Logout karo.
 
-Real email matching alag test hai. Sirf authenticated, supported credit email, correct amount, fresh transaction ID aur matching labelled payment note se automatic match hoga. Sample layouts mein note visible nahi tha. Aise credit par MANUAL_REVIEW aa sakta hai. Bank app mein confirm kiye bina koi order fulfil mat karo.
+Real email matching alag test hai. Sirf authenticated, supported credit email, correct amount, fresh transaction ID aur matching labelled payment note se automatic PAID hoga. Sample layouts mein note visible nahi tha. Aise credit par MANUAL_REVIEW aa sakta hai. Bank app mein confirm kiye bina koi order fulfil mat karo.
 
 ## Common errors
 
