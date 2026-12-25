@@ -1,5 +1,7 @@
 # OrbitGateway · v0.0.1 Beta
 
+**Start here** · [Step-by-step Ubuntu setup in Hinglish](SETUP.md) covers Google OAuth, DNS, HTTPS, existing installs and the first live read test.
+
 Self-hosted UPI credit email monitor and payment matching API. Built for a small, private pilot on one CPU and 1 GB RAM. Python 3.10+, FastAPI, SQLite WAL, one Uvicorn process. The three-page sample website is a connection console with no checkout.
 
 **Test software.** A match means a supported email satisfied the configured rules. It cannot establish bank settlement, UPI ID ownership or a credit to a particular UPI handle. Do not automate fulfilment or release funds from this signal. Confirm important transactions in the bank app. No Google verification, provider endorsement or live bank testing is claimed.
@@ -24,7 +26,7 @@ python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ## Oracle VPS · Ubuntu 22.04 or 24.04
 
-1. Point DNS A records for orbitgateway.xyz and api.orbitgateway.xyz to the server. Only set AAAA if IPv6 is routed. Allow TCP 80 and 443 in Oracle and the OS firewall. Limit SSH to your admin source and keep 19000 private.
+1. Point DNS A records for orbitpaygateway.xyz and api.orbitpaygateway.xyz to the server. Only set AAAA if IPv6 is routed. Allow TCP 80 and 443 in Oracle and the OS firewall. Limit SSH to your admin source and keep 19000 private.
 2. Extract the ZIP or clone this repository. Review install.sh. It installs Python dependencies, copies the app to /opt/orbitgateway, creates an unprivileged systemd service, runs offline tests and creates a private environment file with a generated encryption key. It leaves DNS, firewall and proxy configuration to you. Back up existing installations before upgrading.
 3. Run the commands below. On a small machine avoid running other memory-heavy services. The service is capped at 450 MB. This is a limit, not a measured footprint.
 
@@ -40,7 +42,7 @@ curl -fsS http://127.0.0.1:19000/health
 ### Google setup
 
 1. In [Google Cloud](https://console.cloud.google.com/), enable the Gmail API. Configure Google Auth Platform branding and audience. Use Testing for an external pilot. Add each test account under Audience and request openid, email and https://www.googleapis.com/auth/gmail.readonly under Data Access.
-2. Create an OAuth client of type **Web application**. Add exactly **https://orbitgateway.xyz/auth/google/callback** to authorized redirect URIs. Use the website host for login. The API host is for bearer-key clients.
+2. Create an OAuth client of type **Web application**. Add exactly **https://orbitpaygateway.xyz/auth/google/callback** to authorized redirect URIs. Use the website host for login. The API host is for bearer-key clients.
 3. Put GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and ALLOWED_EMAILS (comma-separated Google account addresses, no spaces) into /etc/orbitgateway.env. Never send secrets in chat, screenshots, issue reports or commits. Keep the generated key. Restart after edits. An empty allowlist disables new logins. Everyone uses the operator's OAuth app and grants their own Gmail access.
 4. Google sign-in, Gmail permission, a passing read test and Google app verification are separate. The website reports the first three only. The read-only scope allows reading all email and is restricted. Before wider distribution review [Google's scope rules](https://developers.google.com/workspace/gmail/api/auth/scopes), [user data policy](https://developers.google.com/terms/api-services-user-data-policy) and potential assessment requirements. Test refresh tokens can expire. Reconnect if prompted.
 
@@ -54,7 +56,7 @@ sudo cp -n /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-orbit
 grep -qxF 'import /etc/caddy/orbitgateway.conf' /etc/caddy/Caddyfile || printf '\nimport /etc/caddy/orbitgateway.conf\n' | sudo tee -a /etc/caddy/Caddyfile
 sudo caddy validate --config /etc/caddy/Caddyfile
 sudo systemctl reload caddy
-curl -fsS https://api.orbitgateway.xyz/health
+curl -fsS https://api.orbitpaygateway.xyz/health
 ~~~
 
 If validation fails, remove the new import before reloading. Disable caching on both hosts if using an additional CDN. Use HTTPS to the origin.
@@ -69,11 +71,11 @@ If validation fails, remove the new import before reloading. Disable caching on 
 
 ## API
 
-Open /docs for schemas. Use your dashboard API key in the Authorize dialog on api.orbitgateway.xyz. Browser-only configuration and Gmail test endpoints require the signed-in website session and matching Origin. Never embed keys in frontend code.
+Open /docs for schemas. Use your dashboard API key in the Authorize dialog on api.orbitpaygateway.xyz. Browser-only configuration and Gmail test endpoints require the signed-in website session and matching Origin. Never embed keys in frontend code.
 
 ~~~bash
 read -rs -p 'Orbit key: ' ORBIT_KEY
-API=https://api.orbitgateway.xyz/api/v1
+API=https://api.orbitpaygateway.xyz/api/v1
 curl -fsS "$API/gmail/status" -H "Authorization: Bearer $ORBIT_KEY"
 curl -fsS "$API/payments" -H "Authorization: Bearer $ORBIT_KEY" \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: invoice-001' \

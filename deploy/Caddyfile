@@ -1,11 +1,11 @@
-orbitgateway.xyz {
+orbitpaygateway.xyz {
     request_body {
         max_size 64KB
     }
     reverse_proxy 127.0.0.1:19000
 }
 
-api.orbitgateway.xyz {
+api.orbitpaygateway.xyz {
     @api path /api/v1/* /docs /docs/* /openapi.json /health
     handle @api {
         request_body {
@@ -14,6 +14,6 @@ api.orbitgateway.xyz {
         reverse_proxy 127.0.0.1:19000
     }
     handle {
-        redir https://orbitgateway.xyz/ 302
+        redir https://orbitpaygateway.xyz/ 302
     }
 }

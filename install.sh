@@ -32,4 +32,4 @@ systemctl daemon-reload
 systemctl enable orbitgateway
 systemctl restart orbitgateway
 curl --retry 6 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:19000/health
-printf '\nEdit /etc/orbitgateway.env and restart orbitgateway. See README.md for DNS and HTTPS.\n'
+printf '\nBackend installed. The service reads /etc/orbitgateway.env. See SETUP.md for HTTPS and OAuth.\n'
